@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>firmloop — idea to ESP32 firmware</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0f0d0c;--panel:#191614;--panel2:#221e1b;--ink:#f3ede6;--muted:#a89c90;--line:#2e2925;--accent:#f26b1d;--ok:#4cc38a;--err:#ff6b5b;--r:10px}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font:400 15px/1.5 "Inter Tight",system-ui,sans-serif;min-height:100vh}
+button,input,textarea,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{display:flex;align-items:center;justify-content:space-between;padding:18px 28px;border-bottom:1px solid var(--line)}
+header h1{font-size:17px;font-weight:600;letter-spacing:-.01em}
+header p{color:var(--muted);font-size:14px}
+main{display:grid;grid-template-columns:380px 1fr;gap:20px;padding:20px 28px;max-width:1500px;margin:0 auto}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px}
+label{display:block;font-weight:600;margin-bottom:8px}
+textarea{width:100%;min-height:110px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px;resize:vertical}
+.parts{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:5px 8px 5px 12px;font-size:14px}
+.chip button{background:none;border:0;cursor:pointer;color:var(--muted);font-size:16px;line-height:1;padding:0 4px}
+.addpart{display:flex;gap:8px}
+.addpart input{flex:1;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.btn{background:var(--accent);color:#160a03;border:0;border-radius:8px;padding:12px 16px;font-weight:600;cursor:pointer;transition:transform .1s,opacity .2s}
+.btn:active{transform:scale(.98)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.sec{background:var(--panel2);color:var(--ink);border:1px solid var(--line)}
+.row{margin-top:18px}
+.check{display:flex;gap:10px;align-items:flex-start;font-weight:400;color:var(--muted);font-size:14px;cursor:pointer}
+.check input{margin-top:3px;accent-color:var(--accent)}
+.steps{list-style:none;margin-top:6px}
+.steps li{display:grid;grid-template-columns:22px 1fr auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line);color:var(--muted)}
+.steps li:last-child{border-bottom:0}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--line);margin-left:6px}
+.steps li.run{color:var(--ink)} .steps li.run .dot{background:var(--accent);animation:p 1s infinite}
+.steps li.ok{color:var(--ink)} .steps li.ok .dot{background:var(--ok)}
+.steps li.bad{color:var(--ink)} .steps li.bad .dot{background:var(--err)}
+.steps small{font-size:13px;color:var(--muted)}
+@keyframes p{50%{opacity:.3}}
+.right{display:grid;grid-template-rows:auto 1fr auto;gap:20px;min-width:0}
+.tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+.tabs button{background:none;border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;color:var(--muted)}
+.tabs button[aria-selected=true]{background:var(--panel2);color:var(--ink)}
+pre{font:400 13px/1.55 "JetBrains Mono",ui-monospace,monospace;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto;height:420px;white-space:pre}
+pre.log{white-space:pre-wrap;word-break:break-word}
+.err{color:var(--err)} .okc{color:var(--ok)}
+.notes{color:var(--muted);font-size:14px;margin-top:10px;min-height:1.5em}
+.result{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.result .big{font-size:22px;font-weight:700;letter-spacing:-.01em}
+.result .meta{color:var(--muted);font-size:14px}
+.result .actions{margin-left:auto;display:flex;gap:10px}
+.bar{height:8px;background:var(--panel2);border-radius:999px;overflow:hidden;margin-top:12px;display:none}
+.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+#serial{height:160px;margin-top:12px;display:none}
+select{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:6px}
+label.row{margin-top:18px}
+@media (max-width:1000px){main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>firmloop</h1>
+  <p>Claude writes it. The cloud compiles it. Compile errors go back to Claude. Your browser flashes it.</p>
+</header>
+<main>
+  <section class="panel" aria-label="Build">
+    <label for="board">Board</label>
+    <select id="board" aria-label="Board"></select>
+    <label for="idea" class="row">What should it do?</label>
+    <textarea id="idea">Read the temperature from a BME280 sensor and print it on Serial every 2 seconds.</textarea>
+    <div class="row">
+      <label>Parts</label>
+      <div class="parts" id="parts"></div>
+      <form class="addpart" id="addpart"><input id="partin" placeholder="Add a part, e.g. SSD1306 OLED" aria-label="Add a part"><button class="btn sec" type="submit">Add</button></form>
+    </div>
+    <div class="row">
+      <label class="check"><input type="checkbox" id="breakit"> Show the auto-fix: put a real bug into the sketch before the first compile</label>
+    </div>
+    <div class="row"><button class="btn" id="go" style="width:100%">Build firmware</button></div>
+    <ol class="steps row" id="steps" aria-live="polite">
+      <li data-s="gen"><span class="dot"></span><span>Claude writes the sketch</span><small></small></li>
+      <li data-s="compile"><span class="dot"></span><span id="compile-label">Compile</span><small></small></li>
+      <li data-s="fix"><span class="dot"></span><span>Auto-fix compile errors</span><small></small></li>
+      <li data-s="ready"><span class="dot"></span><span>Firmware ready to flash</span><small></small></li>
+    </ol>
+  </section>
+
+  <div class="right">
+    <section class="panel" aria-label="Output">
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected="true" data-t="code">Sketch</button>
+        <button role="tab" aria-selected="false" data-t="log">Compile log</button>
+        <button role="tab" aria-selected="false" data-t="hist">Fix history</button>
+      </div>
+      <pre id="code">// The sketch appears here.</pre>
+      <pre id="log" class="log" hidden>// The compiler output appears here.</pre>
+      <pre id="hist" class="log" hidden>// Each failed compile and Claude's fix appears here.</pre>
+      <p class="notes" id="notes"></p>
+      <p class="notes" id="model"></p>
+    </section>
+    <section class="panel" aria-label="Firmware">
+      <div class="result">
+        <div><div class="big" id="rbig">No firmware yet</div><div class="meta" id="rmeta">Build first, then plug the board in over USB.</div></div>
+        <div class="actions">
+          <a class="btn sec" id="dl" href="#" download="firmware.merged.bin" hidden>Download .bin</a>
+          <button class="btn" id="flash" disabled>Flash over USB</button>
+        </div>
+      </div>
+      <div class="bar" id="bar"><i></i></div>
+      <pre id="serial" class="log" aria-label="Device output"></pre>
+    </section>
+  </div>
+</main>
+
+<script type="module">
+const $ = s => document.querySelector(s);
+let boards = [];
+const boardName = () => (boards.find(b => b.key === $("#board").value) || {}).name || "the board";
+function syncBoard(){
+  $("#compile-label").textContent = "Compile for " + boardName();
+  parts[0] = boardName(); drawParts();
+}
+fetch("/boards").then(r => r.json()).then(d => {
+  boards = d.boards;
+  $("#board").innerHTML = boards.map(b => `<option value="${b.key}">${b.name}</option>`).join("");
+  $("#board").value = d.default; syncBoard();
+});
+$("#board").onchange = syncBoard;
+
+let parts = ["Seeed XIAO ESP32-S3", "BME280 sensor"];
+function drawParts(){
+  $("#parts").innerHTML = "";
+  parts.forEach((p,i) => {
+    const c = document.createElement("span"); c.className = "chip"; c.textContent = p;
+    const x = document.createElement("button"); x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "Remove " + p);
+    x.onclick = () => { parts.splice(i,1); drawParts(); };
+    c.append(x); $("#parts").append(c);
+  });
+}
+drawParts();
+$("#addpart").onsubmit = e => { e.preventDefault(); const v = $("#partin").value.trim(); if (v) { parts.push(v); $("#partin").value = ""; drawParts(); } };
+
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => showTab(b.dataset.t));
+function showTab(t){
+  document.querySelectorAll(".tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.t === t));
+  ["code","log","hist"].forEach(id => $("#"+id).hidden = id !== t);
+}
+
+function step(name, state, note=""){
+  const li = document.querySelector(`[data-s="${name}"]`);
+  li.className = state; li.querySelector("small").textContent = note;
+}
+async function call(route, body){
+  const r = await fetch(route, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, board: $("#board").value }) });
+  const data = await r.json().catch(() => ({ error: "HTTP " + r.status }));
+  if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
+  return data;
+}
+// A real bug for the demo: drop the semicolon after the first Serial.begin(...) and misspell one call.
+function breakSketch(src){
+  return src.replace(/Serial\.begin\((\d+)\);/, "Serial.begin($1)").replace(/delay\(/, "dealy(");
+}
+
+let firmware = null;
+$("#go").onclick = async () => {
+  const go = $("#go"); go.disabled = true; $("#flash").disabled = true; $("#dl").hidden = true; firmware = null;
+  document.querySelectorAll("#steps li").forEach(li => { li.className = ""; li.querySelector("small").textContent = ""; });
+  $("#hist").textContent = ""; $("#notes").textContent = ""; $("#rbig").textContent = "Building…"; $("#rmeta").textContent = "";
+  const idea = $("#idea").value.trim();
+  try {
+    step("gen", "run"); showTab("code"); $("#code").textContent = "// Claude is writing the sketch…";
+    let t0 = performance.now();
+    let { sketch, notes, model } = await call("/generate", { idea, parts });
+    step("gen", "ok", ((performance.now()-t0)/1000).toFixed(1) + " s");
+    $("#model").textContent = "Model: " + (model || "Claude");
+    $("#model").style.color = /^REPLAY/.test(model || "") ? "var(--err)" : "";
+    if ($("#breakit").checked) { sketch = breakSketch(sketch); notes += " (Demo: a bug was put in on purpose.)"; }
+    $("#code").textContent = sketch; $("#notes").textContent = notes;
+
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      step("compile", "run", attempt > 1 ? `try ${attempt}` : ""); showTab("log"); $("#log").textContent = "Compiling for " + boardName() + "…";
+      const res = await call("/compile", { sketch });
+      $("#log").innerHTML = ""; const span = document.createElement("span"); span.className = res.ok ? "okc" : "err"; span.textContent = res.log; $("#log").append(span);
+      if (res.ok) {
+        step("compile", "ok", res.seconds + " s");
+        if (attempt > 1) step("fix", "ok", `${attempt-1} fix${attempt > 2 ? "es" : ""}`); else step("fix", "ok", "not needed");
+        firmware = Uint8Array.from(atob(res.bin_b64), c => c.charCodeAt(0));
+        const blob = URL.createObjectURL(new Blob([firmware], { type: "application/octet-stream" }));
+        $("#dl").href = blob; $("#dl").hidden = false; $("#flash").disabled = !("serial" in navigator);
+        step("ready", "ok", (res.bin_size/1024).toFixed(0) + " KB");
+        $("#rbig").textContent = "Firmware compiled";
+        $("#rmeta").textContent = `${res.flash_used || (res.bin_size + " bytes")} · ${"serial" in navigator ? "Plug in the board and press Flash." : "Open in Chrome or Edge to flash over USB."}`;
+        showTab("code");
+        return;
+      }
+      step("compile", "bad", "errors");
+      if (attempt === 4) throw new Error("Still failing after 3 fixes. See the compile log.");
+      step("fix", "run", `fix ${attempt}`);
+      $("#hist").textContent += `── Compile ${attempt} failed ──\n${res.errors}\n\n`;
+      const fixed = await call("/fix", { idea, parts, sketch, errors: res.errors });
+      sketch = fixed.sketch; $("#code").textContent = sketch; $("#notes").textContent = fixed.notes;
+      $("#hist").textContent += `── Claude's fix ${attempt} (${fixed.model || "Claude"}) ──\n${fixed.notes}\n\n`;
+    }
+  } catch (e) {
+    $("#rbig").textContent = "Stopped"; $("#rmeta").textContent = e.message;
+  } finally { go.disabled = false; }
+};
+
+$("#flash").onclick = async () => {
+  if (!firmware) return;
+  const out = $("#serial"); out.style.display = "block"; out.textContent = "";
+  const term = { clean(){ out.textContent = ""; }, writeLine(s){ out.textContent += s + "\n"; out.scrollTop = 1e9; }, write(s){ out.textContent += s; out.scrollTop = 1e9; } };
+  const bar = $("#bar"); bar.style.display = "block";
+  try {
+    const { ESPLoader, Transport } = await import("https://unpkg.com/esptool-js@0.7.1/bundle.js");
+    const port = await navigator.serial.requestPort();
+    const transport = new Transport(port, true);
+    const loader = new ESPLoader({ transport, baudrate: 921600, terminal: term });
+    const chip = await loader.main();
+    term.writeLine("Connected: " + chip);
+    await loader.writeFlash({
+      fileArray: [{ data: firmware, address: 0x0 }],
+      flashMode: "keep", flashFreq: "keep", flashSize: "keep", eraseAll: false, compress: true,
+      reportProgress: (i, written, total) => { bar.firstElementChild.style.width = (written/total*100) + "%"; }
+    });
+    await loader.after();
+    await transport.disconnect();
+    term.writeLine("Done. Press RESET on the board if it does not start.");
+    // Show what the board prints.
+    await port.open({ baudRate: 115200 });
+    const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
+    for (;;) { const { value, done } = await reader.read(); if (done) break; term.write(value); }
+  } catch (e) { term.writeLine("Flash stopped: " + e.message); }
+};
+</script>
+</body>
+</html>
