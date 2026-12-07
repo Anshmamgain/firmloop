@@ -1,0 +1,11 @@
+node_modules
+compiler
+deploy
+docs
+scripts
+tests
+server.py
+.env
+.env.*
+.github
+*.md

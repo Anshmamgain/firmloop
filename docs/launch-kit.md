@@ -13,13 +13,12 @@ Alternates considered:
 
 ## One-liner
 
-Describe a device. Get the 3D enclosure, the parts list and compiled ESP32 firmware.
+Describe a device. Get the 3D enclosure, the parts list and ESP32 firmware ready to flash.
 
 ## GitHub description (under 350 characters)
 
-Describe a device, get the 3D enclosure, a priced parts list and compiled ESP32 firmware. Claude
-picks the parts and writes the code, OpenCascade builds the case in your browser, and compile
-errors loop back to Claude until it builds.
+Describe a device, get the 3D enclosure, a priced parts list and ESP32 firmware ready to flash.
+Claude picks the parts and writes the code, and OpenCascade builds the case in your browser.
 
 ## Topics
 
@@ -44,8 +43,8 @@ built it for them for free as part of my interview. They wanted someone in the o
 It's open source now: firmloop.
 
 2/ Type "a doorbell that chimes when someone walks up". You get a 3D printable case sized to the
-parts, a parts list with real prices and buy links ($60.52), and ESP32 firmware that already
-compiled.
+parts, a parts list with real prices and buy links ($60.52), and ESP32 firmware ready to
+flash.
 
 3/ The model never decides it's right. Code checks every pin. The compiler checks the code. Errors
 go back to Claude until it builds. In one demo the first sketch failed on its own and Claude fixed

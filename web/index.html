@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>firmloop: describe a device, get the 3D design, parts and firmware</title>
-<meta name="description" content="Describe a device in one line. firmloop returns a printable 3D enclosure, a priced parts list and compiled ESP32 firmware.">
+<meta name="description" content="Describe a device in one line. firmloop returns a printable 3D enclosure, a priced parts list and ESP32 firmware ready to flash.">
 <script>
   // Served under /firmloop on anshmamgain.com: make relative links resolve inside that folder.
   if (/\/firmloop$/.test(location.pathname)) location.replace(location.pathname + "/" + location.search + location.hash);
@@ -14,7 +14,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <meta property="og:title" content="firmloop">
-<meta property="og:description" content="One prompt gives you the 3D enclosure, the parts list and compiled ESP32 firmware.">
+<meta property="og:description" content="One prompt gives you the 3D enclosure, the parts list and ESP32 firmware ready to flash.">
 <meta property="og:image" content="https://raw.githubusercontent.com/Anshmamgain/firmloop/main/docs/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
 <script type="importmap">
@@ -159,7 +159,7 @@ dialog .row{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
     <li data-s="cad"><b>2</b><span>3D design</span><small></small></li>
     <li data-s="parts"><b>3</b><span>Parts list</span><small></small></li>
     <li data-s="code"><b>4</b><span>Firmware</span><small></small></li>
-    <li data-s="compile"><b>5</b><span>Compiled</span><small></small></li>
+    <li data-s="compile"><b>5</b><span>Ready to flash</span><small></small></li>
   </ol>
   <p id="planname" aria-live="polite"></p>
   <p id="err" role="alert" hidden></p>

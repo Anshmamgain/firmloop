@@ -134,9 +134,9 @@ document.querySelectorAll("#fwtabs button").forEach((b) => (b.onclick = () => ta
 async function onCompiled(res, attempt) {
   $("#log").textContent = res.log || res.error || "";
   if (res.skipped) {
-    $("#fwbig").textContent = "Code ready";
+    $("#fwbig").textContent = "Code ready to flash";
     $("#fwmeta").textContent = res.error;
-    setStep("compile", "", null, "run locally");
+    setStep("compile", "ok", null, "flash it yourself");
     tab("code");
     return;
   }
@@ -301,7 +301,7 @@ function openKey(reason) {
   $("#keymodel").value = state.model;
   $("#keycompile").textContent = state.config.compile
     ? "Compiles run on firmloop's compiler, rate limited."
-    : "This copy has no compiler switched on: you get the 3D design, parts and code, but not the compiled .bin. Run firmloop locally to compile.";
+    : "Hosted compiling is off: you get the 3D design, the parts list and the .ino, ready to flash with the Arduino IDE or arduino-cli. Run firmloop locally for the compile-and-fix loop.";
   $("#keydlg").showModal();
 }
 $("#usekey").onclick = () => openKey();

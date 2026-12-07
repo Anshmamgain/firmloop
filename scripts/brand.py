@@ -115,7 +115,7 @@ def demo():
     run = json.loads((ROOT / "web" / "demo" / "doorbell.json").read_text())
     ok = next(c for c in run["compiles"] if c["ok"])
     mm = " x ".join(str(v) for v in run["check"]["enclosure_mm"])
-    return run, f"{mm} mm", f"${run['check']['parts_total_usd']:.2f} total", f"{round(ok['bin_size'] / 1024)} KB compiled"
+    return run, f"{mm} mm", f"${run['check']['parts_total_usd']:.2f} total", "Ready to flash"
 
 
 def hero():
@@ -133,7 +133,7 @@ def hero():
         a, z = fade(0.25 + i * 0.15, 0.6, 12)
         f["h"].w(line, 64, -1.5)
         out.append(f'{a}<text x="76" y="{248 + i * 76}" font-family="FLh" font-size="64" letter-spacing="-1.5" fill="{col}">{esc(line)}</text>{z}')
-    sub = ["A printable 3D enclosure, a priced parts list", "and compiled ESP32 firmware, from one prompt."]
+    sub = ["A printable 3D enclosure, a priced parts list", "and ESP32 firmware ready to flash, from one prompt."]
     a, z = fade(0.6, 0.6)
     out.append(a)
     for i, line in enumerate(sub):
@@ -155,6 +155,7 @@ def hero():
         body, w = chip(f, x, 590, n, title, value, 3.2 + i * 0.35)
         out.append(body)
         x += w + 16
+    assert x < 840, f"chip row ends at {x:.0f}, into the render"
 
     scale = min(700 / iw, 700 / ih)
     dw, dh = iw * scale, ih * scale
@@ -162,7 +163,7 @@ def hero():
     out.append(f'{a}<image x="{1180 - dw / 2:.0f}" y="{430 - dh / 2:.0f}" width="{dw:.0f}" height="{dh:.0f}" href="data:image/jpeg;base64,{img}"/>{z}')
 
     css = "".join(face.css() for face in f.values() if face.used)
-    title = "firmloop: describe a device, get the 3D enclosure, the parts list and compiled ESP32 firmware."
+    title = "firmloop: describe a device, get the 3D enclosure, the parts list and ESP32 firmware ready to flash."
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="{esc(title)}">'
             f'<title>{esc(title)}</title><style>{css}</style>{"".join(out)}</svg>\n')
 

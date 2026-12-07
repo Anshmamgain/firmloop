@@ -106,7 +106,7 @@ export class KeyEngine {
   fix(plan, sketch, errors, onCode) { return this._code(fixPrompt(plan, sketch, errors), onCode); }
   compile(sketch) {
     if (!this.compileUrl) {
-      return Promise.resolve({ ok: false, skipped: true, error: "No compiler on this page. Download the .ino and build it in the Arduino IDE, or run firmloop locally to get a compiled .bin." });
+      return Promise.resolve({ ok: false, skipped: true, error: "Download the .ino and flash it with the Arduino IDE or arduino-cli (two commands on GitHub). Run firmloop locally for the compile-and-fix loop." });
     }
     return compileVia(this.compileUrl, sketch);
   }
