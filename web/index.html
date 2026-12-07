@@ -225,13 +225,13 @@ dialog .row{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
   </footer>
 </div>
 
-<dialog id="keydlg">
+<dialog id="keydlg" data-clarity-mask="True">
   <form method="dialog" id="keyform">
     <h3>Use your own Anthropic API key</h3>
     <p id="keywhy" hidden></p>
     <p>Your key goes from this browser straight to Anthropic. No firmloop server ever sees it.</p>
     <label for="keyinput">API key</label>
-    <input type="password" id="keyinput" autocomplete="off" spellcheck="false" placeholder="sk-ant-...">
+    <input type="password" id="keyinput" autocomplete="off" spellcheck="false" placeholder="sk-ant-..." data-clarity-mask="True">
     <label for="keymodel">Model</label>
     <select id="keymodel">
       <option value="claude-haiku-5-5">Claude Haiku 5.5 (cheapest, about 1 cent a build)</option>
@@ -247,6 +247,7 @@ dialog .row{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
   </form>
 </dialog>
 
+<script src="lib/analytics.js" defer></script>
 <script type="module" src="lib/app.js"></script>
 </body>
 </html>

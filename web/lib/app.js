@@ -15,6 +15,7 @@ const DEMOS = [
 ];
 
 const $ = (s) => document.querySelector(s);
+const track = (name, data) => window.flTrack && window.flTrack(name, data); // lib/analytics.js; never sends what was typed
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const money = (n) => (n == null ? "?" : "$" + n.toFixed(2));
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -114,6 +115,7 @@ function renderParts(withEnclosure) {
 }
 
 $("#xlsx").onclick = async () => {
+  track("download", { what: "xlsx" });
   if (!window.ExcelJS) await loadScript(EXCELJS);
   const { buffer } = await workbook(window.ExcelJS, state.plan, state.grams);
   save(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `${slug(state.plan.name)}-parts.xlsx`);
@@ -160,15 +162,17 @@ async function onCompiled(res, attempt) {
   tab("code");
 }
 
-$("#ino").onclick = () => save(new Blob([state.sketch], { type: "text/plain" }), `${slug(state.plan?.name)}.ino`);
-$("#bin").onclick = () => save(new Blob([state.firmware], { type: "application/octet-stream" }), `${slug(state.plan?.name)}.merged.bin`);
+$("#ino").onclick = () => track("download", { what: "ino" }) || save(new Blob([state.sketch], { type: "text/plain" }), `${slug(state.plan?.name)}.ino`);
+$("#bin").onclick = () => track("download", { what: "bin" }) || save(new Blob([state.firmware], { type: "application/octet-stream" }), `${slug(state.plan?.name)}.merged.bin`);
 document.querySelectorAll("[data-cad]").forEach((b) => (b.onclick = () => {
   const name = slug(state.plan?.name), kind = b.dataset.cad;
+  track("download", { what: { step: "step", base: "base_stl", lid: "lid_stl" }[kind] });
   const file = { step: `${name}.step`, base: `${name}-base.stl`, lid: `${name}-lid.stl` }[kind];
   save(new Blob([state.files[kind]], { type: kind === "step" ? "application/step" : "model/stl" }), file);
 }));
 
 $("#flash").onclick = async () => {
+  track("flash_click");
   const out = $("#serial");
   out.hidden = false;
   out.textContent = "";
@@ -252,7 +256,9 @@ async function build(engine, idea, { plant = false } = {}) {
         compiled: onCompiled,
       },
     });
+    track("build_done", { what: "ok", engine: engine instanceof DemoEngine ? "demo" : engine instanceof KeyEngine ? "own_key" : "local" });
   } catch (e) {
+    track("build_done", { what: "error" });
     $("#err").hidden = false;
     $("#err").textContent = e.message;
     document.querySelectorAll("#steps li.run").forEach((li) => (li.className = "bad"));
@@ -284,6 +290,8 @@ $("#go").onclick = async () => {
   const idea = $("#idea").value.trim();
   if (!idea) return;
   const match = Object.values(state.demos).find((d) => d.idea === idea);
+  const mode = match && !state.key ? "demo" : state.key ? "own_key" : state.config.claude ? "local" : "needs_key";
+  track("generate", { what: mode, ...(match && !state.key ? { demo: match.slug } : {}) });
   if (match && !state.key) return demo(match.slug);
   if (state.key) return build(new KeyEngine(state.key, state.model, state.config.compile ? "api/compile" : null), idea, { plant: $("#plant").checked });
   if (state.config.claude) return build(new LocalEngine(), idea, { plant: $("#plant").checked });
@@ -295,6 +303,7 @@ $("#idea").addEventListener("keydown", (e) => {
 
 // ---------------------------------------------------------------------------------------- your key
 function openKey(reason) {
+  track("key_dialog_open", reason ? { why: "own_idea" } : {});
   $("#keywhy").textContent = reason || "";
   $("#keywhy").hidden = !reason;
   $("#keyinput").value = state.key || "";
@@ -310,6 +319,7 @@ $("#keyform").onsubmit = (e) => {
   const key = $("#keyinput").value.trim();
   state.key = key || null;
   state.model = $("#keymodel").value;
+  if (key) track("key_saved", { model: state.model }); // the model only; the key itself never leaves this browser except to Anthropic
   try {
     if (key && $("#keyremember").checked) localStorage.setItem("firmloop.key", key);
     else localStorage.removeItem("firmloop.key");
@@ -353,7 +363,7 @@ function loadScript(src) {
   for (const d of DEMOS) {
     const b = document.createElement("button");
     b.type = "button"; b.dataset.slug = d.slug; b.textContent = d.label; b.setAttribute("aria-pressed", "false");
-    b.onclick = () => !state.busy && demo(d.slug);
+    b.onclick = () => { if (state.busy) return; track("generate", { what: "demo", demo: d.slug }); demo(d.slug); };
     chips.appendChild(b);
   }
   await Promise.all(DEMOS.map(async (d) => {
@@ -362,5 +372,5 @@ function loadScript(src) {
   }));
   const wanted = new URLSearchParams(location.search).get("demo");
   const first = wanted in state.demos ? wanted : DEMOS.map((d) => d.slug).find((s) => s in state.demos);
-  if (first) demo(first, { type: true });
+  if (first) { track("autoplay", { what: first }); demo(first, { type: true }); }
 })();
