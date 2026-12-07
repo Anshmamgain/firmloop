@@ -1,0 +1,124 @@
+{
+ "idea": "A desk plant monitor: it reads soil moisture, room temperature and humidity, shows them on a small screen, and turns a light ring red when the plant needs water.",
+ "planted": true,
+ "model": "Claude Opus 5.5",
+ "recorded": "2026-12-07",
+ "plans": [
+  {
+   "name": "Desk Plant Buddy",
+   "summary": "It shows your plant's soil moisture and the room's temperature and humidity, and the light ring turns red when the plant needs water.",
+   "parts": [
+    {
+     "id": "xiao_esp32s3",
+     "qty": 1,
+     "role": "Main controller that reads sensors and drives display"
+    },
+    {
+     "id": "soil_capacitive",
+     "qty": 1,
+     "role": "Measures soil moisture in the plant pot"
+    },
+    {
+     "id": "bme280",
+     "qty": 1,
+     "role": "Measures room temperature and humidity"
+    },
+    {
+     "id": "oled_096",
+     "qty": 1,
+     "role": "Shows moisture, temperature and humidity readings"
+    },
+    {
+     "id": "neopixel_ring12",
+     "qty": 1,
+     "role": "Glows red when plant needs water"
+    }
+   ],
+   "pins": [
+    {
+     "part": "soil_capacitive",
+     "unit": 1,
+     "signal": "AOUT",
+     "gpio": 1
+    },
+    {
+     "part": "bme280",
+     "unit": 1,
+     "signal": "SDA",
+     "gpio": 5
+    },
+    {
+     "part": "bme280",
+     "unit": 1,
+     "signal": "SCL",
+     "gpio": 6
+    },
+    {
+     "part": "oled_096",
+     "unit": 1,
+     "signal": "SDA",
+     "gpio": 5
+    },
+    {
+     "part": "oled_096",
+     "unit": 1,
+     "signal": "SCL",
+     "gpio": 6
+    },
+    {
+     "part": "neopixel_ring12",
+     "unit": 1,
+     "signal": "DIN",
+     "gpio": 2
+    }
+   ],
+   "missing": [],
+   "enclosure": {
+    "color": "sage"
+   },
+   "firmware": "Every 2 seconds, read the soil sensor on GPIO1 and convert it to 0-100 % moisture (dry calibration about 3000 raw = 0 %, wet about 1300 raw = 100 %). Read temperature and humidity from the BME280 at I2C 0x77, and show all 3 values in large text on the OLED at 0x3D. Moisture below 30 % turns all 12 ring LEDs red at about 25 % brightness. Moisture back above 35 % turns the ring off, or a dim green if you want one (the 5 % gap stops flicker). Average 10 soil samples for each reading, and show \"Sensor error\" if the BME280 does not respond.",
+   "seconds": 12
+  }
+ ],
+ "codes": [
+  {
+   "sketch": "// Desk Plant Buddy - XIAO ESP32-S3\n#include <Wire.h>\n#include <Adafruit_GFX.h>\n#include <Adafruit_SSD1306.h>\n#include <Adafruit_Sensor.h>\n#include <Adafruit_BME280.h>\n#include <Adafruit_NeoPixel.h>\n\n// Pins (GPIO numbers)\nconst int SOIL_PIN = 1;   // D0, soil AOUT\nconst int SDA_PIN  = 5;   // D4\nconst int SCL_PIN  = 6;   // D5\nconst int RING_PIN = 2;   // D1, NeoPixel DIN\n\n// Soil calibration (raw 12-bit ADC)\nconst int SOIL_DRY_RAW = 3000;  // 0 %\nconst int SOIL_WET_RAW = 1300;  // 100 %\nconst int SOIL_SAMPLES = 10;\n\n// Thresholds with hysteresis\nconst int WATER_ON_PCT  = 30;   // below this: red\nconst int WATER_OFF_PCT = 35;   // above this: green\n\n// Ring\nconst int RING_COUNT = 12;\nconst uint8_t RING_BRIGHTNESS = 40;  // max safe on USB power\n\n// Timing\nconst unsigned long READ_INTERVAL_MS = 2000;\nconst int BME_RETRY_EVERY = 5;       // retry BME every 5 reads\n\n// Display\nconst int SCREEN_W = 128;\nconst int SCREEN_H = 64;\n\nAdafruit_SSD1306 display(SCREEN_W, SCREEN_H, &Wire, -1);\nAdafruit_BME280 bme;\nAdafruit_NeoPixel ring(RING_COUNT, RING_PIN, NEO_GRB + NEO_KHZ800);\n\nbool displayOk = false;\nbool bmeOk = false;\nbool needsWater = false;\nunsigned long lastRead = 0;\nint readCount = 0;\n\nbool startBme() {\n  if (bme.begin(0x77, &Wire)) {\n    Serial.println(\"BME280 found at 0x77.\");\n    return true;\n  }\n  if (bme.begin(0x76, &Wire)) {\n    Serial.println(\"BME280 found at 0x76.\");\n    return true;\n  }\n  return false;\n}\n\nbool startDisplay() {\n  if (display.begin(SSD1306_SWITCHCAPVCC, 0x3D)) {\n    Serial.println(\"OLED found at 0x3D.\");\n    return true;\n  }\n  if (display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {\n    Serial.println(\"OLED found at 0x3C.\");\n    return true;\n  }\n  return false;\n}\n\nint readSoilRaw() {\n  long sum = 0;\n  for (int i = 0; i < SOIL_SAMPLES; i++) {\n    sum += analogRead(SOIL_PIN);\n    delay(2);  // short, ~20 ms total\n  }\n  return (int)(sum / SOIL_SAMPLES);\n}\n\nint rawToPercent(int raw) {\n  long pct = (long)(SOIL_DRY_RAW - raw) * 100L / (SOIL_DRY_RAW - SOIL_WET_RAW);\n  return (int)constrain(pct, 0L, 100L);\n}\n\nvoid setRing(bool red) {\n  uint32_t c = red ? ring.Color(255, 0, 0) : ring.Color(0, 40, 0);  // dim green when OK\n  for (int i = 0; i < RING_COUNT; i++) ring.setPixelColor(i, c);\n  ring.show();\n}\n\nvoid showScreen(int moisture, bool envOk, float tempC, float hum) {\n  if (!displayOk) return;\n  display.clearDisplay();\n  display.setTextColor(SSD1306_WHITE);\n  display.setTextSize(2);\n  display.setCursor(0, 0);\n  display.print(\"Soil \");\n  display.print(moisture);\n  display.print(\"%\");\n\n  if (envOk) {\n    display.setCursor(0, 22);\n    display.print(\"T \");\n    display.print(tempC, 1);\n    display.print(\" C\");\n    display.setCursor(0, 44);\n    display.print(\"H \");\n    display.print(hum, 1);\n    display.print(\" %\");\n  } else {\n    display.setTextSize(1);\n    display.setCursor(0, 28);\n    display.print(\"Sensor error\");\n    display.setCursor(0, 42);\n    display.print(\"Check BME280 wiring\");\n  }\n  display.display();\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  unsigned long t0 = millis();\n  while (!Serial && millis() - t0 < 3000) delay(10);\n  Serial.println();\n  Serial.println(\"Desk Plant Buddy starting...\");\n\n  analogReadResolution(12);\n  pinMode(SOIL_PIN, INPUT);\n\n  ring.begin();\n  ring.setBrightness(RING_BRIGHTNESS);\n  ring.clear();\n  ring.show();\n\n  Wire.begin(SDA_PIN, SCL_PIN);\n\n  displayOk = startDisplay();\n  if (!displayOk) {\n    Serial.println(\"OLED not found at 0x3D or 0x3C. Check SDA=GPIO5, SCL=GPIO6. Continuing without screen.\");\n  } else {\n    display.clearDisplay();\n    display.setTextSize(2);\n    display.setTextColor(SSD1306_WHITE);\n    display.setCursor(0, 20);\n    display.print(\"Starting\");\n    display.display();\n  }\n\n  bmeOk = startBme();\n  if (!bmeOk) {\n    Serial.println(\"BME280 not found at 0x77 or 0x76. Check wiring. Will keep retrying.\");\n  }\n\n  lastRead = millis() - READ_INTERVAL_MS;  // read right away\n}\n\nvoid loop() {\n  unsigned long now = millis();\n  if (now - lastRead < READ_INTERVAL_MS) return;\n  lastRead = now;\n  readCount++;\n\n  // Soil\n  int raw = readSoilRaw();\n  int moisture = rawToPercent(raw);\n\n  // Hysteresis\n  if (!needsWater && moisture < WATER_ON_PCT) needsWater = true;\n  else if (needsWater && moisture > WATER_OFF_PCT) needsWater = false;\n  setRing(needsWater);\n\n  // BME280\n  if (!bmeOk && readCount % BME_RETRY_EVERY == 0) {\n    bmeOk = startBme();\n  }\n  float tempC = NAN, hum = NAN;\n  if (bmeOk) {\n    tempC = bme.readTemperature();\n    hum = bme.readHumidity();\n    if (isnan(tempC) || isnan(hum)) {\n      bmeOk = false;\n      Serial.println(\"BME280 stopped responding.\");\n    }\n  }\n\n  // Serial report\n  Serial.print(\"Soil: \");\n  Serial.print(moisture);\n  Serial.print(\" % (raw \");\n  Serial.print(raw);\n  Serial.print(\")  \");\n  if (bmeOk) {\n    Serial.print(\"Temp: \");\n    Serial.print(tempC, 1);\n    Serial.print(\" C  Humidity: \");\n    Serial.print(hum, 1);\n    Serial.print(\" %\");\n  } else {\n    Serial.print(\"Temp/Humidity: Sensor error\");\n  }\n  Serial.println(needsWater ? \"  -> Needs water!\" : \"  -> OK\");\n\n  showScreen(moisture, bmeOk, tempC, hum);\n}\n",
+   "notes": "Wire the soil sensor AOUT to GPIO1, and the BME280 and OLED to SDA GPIO5 and SCL GPIO6. Wire the ring DIN to GPIO2, and give all parts 3V3 and GND. The ring brightness is capped at 40 (about 16 %) for safe USB power, so it runs a bit below the requested 25 %.",
+   "complete": true,
+   "seconds": 32.9
+  },
+  {
+   "sketch": "// Desk Plant Buddy - XIAO ESP32-S3\n#include <Wire.h>\n#include <Adafruit_GFX.h>\n#include <Adafruit_SSD1306.h>\n#include <Adafruit_Sensor.h>\n#include <Adafruit_BME280.h>\n#include <Adafruit_NeoPixel.h>\n\n// Pins (GPIO numbers)\nconst int SOIL_PIN = 1;   // D0, soil AOUT\nconst int SDA_PIN  = 5;   // D4\nconst int SCL_PIN  = 6;   // D5\nconst int RING_PIN = 2;   // D1, NeoPixel DIN\n\n// Soil calibration (raw 12-bit ADC)\nconst int SOIL_DRY_RAW = 3000;  // 0 %\nconst int SOIL_WET_RAW = 1300;  // 100 %\nconst int SOIL_SAMPLES = 10;\n\n// Thresholds with hysteresis\nconst int WATER_ON_PCT  = 30;   // below this: red\nconst int WATER_OFF_PCT = 35;   // above this: green\n\n// Ring\nconst int RING_COUNT = 12;\nconst uint8_t RING_BRIGHTNESS = 40;  // keeps USB current low\n\n// Timing\nconst unsigned long READ_INTERVAL_MS = 2000;\nconst int BME_RETRY_EVERY = 5;       // retry BME every 5 reads\n\n// Display\nconst int SCREEN_W = 128;\nconst int SCREEN_H = 64;\n\nAdafruit_SSD1306 display(SCREEN_W, SCREEN_H, &Wire, -1);\nAdafruit_BME280 bme;\nAdafruit_NeoPixel ring(RING_COUNT, RING_PIN, NEO_GRB + NEO_KHZ800);\n\nbool displayOk = false;\nbool bmeOk = false;\nbool needsWater = false;\nunsigned long lastRead = 0;\nint readCount = 0;\n\n// True if a device answers at this I2C address\nbool i2cPresent(uint8_t addr) {\n  Wire.beginTransmission(addr);\n  return Wire.endTransmission() == 0;\n}\n\nbool startBme() {\n  if (bme.begin(0x77, &Wire)) {\n    Serial.println(\"BME280 found at 0x77.\");\n    return true;\n  }\n  if (bme.begin(0x76, &Wire)) {\n    Serial.println(\"BME280 found at 0x76.\");\n    return true;\n  }\n  return false;\n}\n\nbool startDisplay() {\n  uint8_t addr = 0;\n  if (i2cPresent(0x3D)) addr = 0x3D;\n  else if (i2cPresent(0x3C)) addr = 0x3C;\n  if (addr == 0) return false;\n\n  // periphBegin = false: Wire is already started\n  if (!display.begin(SSD1306_SWITCHCAPVCC, addr, true, false)) {\n    Serial.println(\"OLED found but out of memory for screen buffer.\");\n    return false;\n  }\n  Serial.print(\"OLED found at 0x\");\n  Serial.print(addr, HEX);\n  Serial.println(\".\");\n  return true;\n}\n\nint readSoilRaw() {\n  long sum = 0;\n  for (int i = 0; i < SOIL_SAMPLES; i++) {\n    sum += analogRead(SOIL_PIN);\n    delay(2);  // short, ~20 ms total\n  }\n  return (int)(sum / SOIL_SAMPLES);\n}\n\nint rawToPercent(int raw) {\n  long pct = (long)(SOIL_DRY_RAW - raw) * 100L / (SOIL_DRY_RAW - SOIL_WET_RAW);\n  return (int)constrain(pct, 0L, 100L);\n}\n\nvoid setRing(bool red) {\n  uint32_t c = red ? ring.Color(255, 0, 0) : ring.Color(0, 40, 0);  // dim green when OK\n  for (int i = 0; i < RING_COUNT; i++) ring.setPixelColor(i, c);\n  ring.show();\n}\n\nvoid showScreen(int moisture, bool envOk, float tempC, float hum) {\n  if (!displayOk) return;\n  display.clearDisplay();\n  display.setTextColor(SSD1306_WHITE);\n  display.setTextSize(2);\n  display.setCursor(0, 0);\n  display.print(\"Soil \");\n  display.print(moisture);\n  display.print(\"%\");\n\n  if (envOk) {\n    display.setCursor(0, 22);\n    display.print(\"T \");\n    display.print(tempC, 1);\n    display.print(\" C\");\n    display.setCursor(0, 44);\n    display.print(\"H \");\n    display.print(hum, 1);\n    display.print(\" %\");\n  } else {\n    display.setTextSize(1);\n    display.setCursor(0, 28);\n    display.print(\"Sensor error\");\n    display.setCursor(0, 42);\n    display.print(\"Check BME280 wiring\");\n  }\n  display.display();\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  unsigned long t0 = millis();\n  while (!Serial && millis() - t0 < 3000) delay(10);\n  Serial.println();\n  Serial.println(\"Desk Plant Buddy starting...\");\n\n  analogReadResolution(12);\n  pinMode(SOIL_PIN, INPUT);\n\n  ring.begin();\n  ring.setBrightness(RING_BRIGHTNESS);\n  ring.clear();\n  ring.show();\n\n  Wire.begin(SDA_PIN, SCL_PIN);\n\n  displayOk = startDisplay();\n  if (!displayOk) {\n    Serial.println(\"OLED not found at 0x3D or 0x3C. Check SDA=GPIO5, SCL=GPIO6. Continuing without screen.\");\n  } else {\n    display.clearDisplay();\n    display.setTextSize(2);\n    display.setTextColor(SSD1306_WHITE);\n    display.setCursor(0, 20);\n    display.print(\"Starting\");\n    display.display();\n  }\n\n  bmeOk = startBme();\n  if (!bmeOk) {\n    Serial.println(\"BME280 not found at 0x77 or 0x76. Check wiring. Will keep retrying.\");\n  }\n\n  lastRead = millis() - READ_INTERVAL_MS;  // read right away\n}\n\nvoid loop() {\n  unsigned long now = millis();\n  if (now - lastRead < READ_INTERVAL_MS) return;\n  lastRead = now;\n  readCount++;\n\n  // Soil\n  int raw = readSoilRaw();\n  int moisture = rawToPercent(raw);\n\n  // Hysteresis\n  if (!needsWater && moisture < WATER_ON_PCT) needsWater = true;\n  else if (needsWater && moisture > WATER_OFF_PCT) needsWater = false;\n  setRing(needsWater);\n\n  // BME280\n  if (!bmeOk && readCount % BME_RETRY_EVERY == 0) {\n    bmeOk = startBme();\n  }\n  float tempC = NAN, hum = NAN;\n  if (bmeOk) {\n    tempC = bme.readTemperature();\n    hum = bme.readHumidity();\n    if (isnan(tempC) || isnan(hum)) {\n      bmeOk = false;\n      Serial.println(\"BME280 stopped responding.\");\n    }\n  }\n\n  // Serial report\n  Serial.print(\"Soil: \");\n  Serial.print(moisture);\n  Serial.print(\" % (raw \");\n  Serial.print(raw);\n  Serial.print(\")  \");\n  if (bmeOk) {\n    Serial.print(\"Temp: \");\n    Serial.print(tempC, 1);\n    Serial.print(\" C  Humidity: \");\n    Serial.print(hum, 1);\n    Serial.print(\" %\");\n  } else {\n    Serial.print(\"Temp/Humidity: Sensor error\");\n  }\n  Serial.println(needsWater ? \"  -> Needs water!\" : \"  -> OK\");\n\n  showScreen(moisture, bmeOk, tempC, hum);\n}\n",
+   "notes": "I fixed the `dealy` typo and added the missing semicolon after `Serial.begin(115200)`, and the OLED now gets an I2C probe first so a wrong address cannot report as found.",
+   "complete": true,
+   "seconds": 31.4
+  }
+ ],
+ "compiles": [
+  {
+   "ok": false,
+   "log": "\u001b[92mUsed library\u001b[0m            \u001b[92mVersion\u001b[0m \u001b[90mPath\u001b[0m\n\u001b[93mWire\u001b[0m                    4.0.0   \u001b[90m/opt/arduino/data/packages/esp32/hardware/esp32/4.0.0/libraries/Wire\u001b[0m\n\u001b[93mAdafruit GFX Library\u001b[0m    2.0.0   \u001b[90m/opt/arduino/user/libraries/Adafruit_GFX_Library\u001b[0m\n\u001b[93mAdafruit BusIO\u001b[0m          1.17.4  \u001b[90m/opt/arduino/user/libraries/Adafruit_BusIO\u001b[0m\n\u001b[93mSPI\u001b[0m                     4.0.0   \u001b[90m/opt/arduino/data/packages/esp32/hardware/esp32/4.0.0/libraries/SPI\u001b[0m\n\u001b[93mAdafruit SSD1306\u001b[0m        2.5.18  \u001b[90m/opt/arduino/user/libraries/Adafruit_SSD1306\u001b[0m\n\u001b[93mAdafruit Unified Sensor\u001b[0m 1.1.15  \u001b[90m/opt/arduino/user/libraries/Adafruit_Unified_Sensor\u001b[0m\n\u001b[93mAdafruit BME280 Library\u001b[0m 2.3.0   \u001b[90m/opt/arduino/user/libraries/Adafruit_BME280_Library\u001b[0m\n\u001b[93mAdafruit NeoPixel\u001b[0m       1.15.6  \u001b[90m/opt/arduino/user/libraries/Adafruit_NeoPixel\u001b[0m\n\n\u001b[92mUsed platform\u001b[0m \u001b[92mVersion\u001b[0m \u001b[90mPath\u001b[0m\n\u001b[93mesp32:esp32\u001b[0m   4.0.0   \u001b[90m/opt/arduino/data/packages/esp32/hardware/esp32/4.0.0\u001b[0m\n\n/tmp/sketch/sketch.ino: In function 'int readSoilRaw()':\n/tmp/sketch/sketch.ino:74:5: error: 'dealy' was not declared in this scope; did you mean 'delay'?\n   74 |     dealy(2);  // short, ~20 ms total\n      |     ^~~~~\n      |     delay\n/tmp/sketch/sketch.ino: In function 'void setup()':\n/tmp/sketch/sketch.ino:120:23: error: expected ';' before 'unsigned'\n  120 |   Serial.begin(115200)\n      |                       ^\n      |                       ;\n  121 |   unsigned long t0 = millis();\n      |   ~~~~~~~~             \n/tmp/sketch/sketch.ino:122:32: error: 't0' was not declared in this scope; did you mean 'y0'?\n  122 |   while (!Serial && millis() - t0 < 3000) delay(10);\n      |                                ^~\n      |                                y0\nError during build: exit status 1",
+   "seconds": 19.1,
+   "errors": "/tmp/sketch/sketch.ino:74:5: error: 'dealy' was not declared in this scope; did you mean 'delay'?\n/tmp/sketch/sketch.ino:120:23: error: expected ';' before 'unsigned'\n/tmp/sketch/sketch.ino:122:32: error: 't0' was not declared in this scope; did you mean 'y0'?\nError during build: exit status 1"
+  },
+  {
+   "ok": true,
+   "log": "Sketch uses 351401 bytes (10%) of program storage space. Maximum is 3342336 bytes.\nGlobal variables use 24688 bytes (7%) of dynamic memory, leaving 302992 bytes for local variables. Maximum is 327680 bytes.",
+   "seconds": 32.4,
+   "bin_size": 417792,
+   "flash_used": "351,401 bytes (10% of flash)",
+   "bin": "plant-monitor.bin"
+  }
+ ],
+ "check": {
+  "enclosure_mm": [
+   82,
+   55,
+   22
+  ],
+  "solids": 26,
+  "grams": 34,
+  "parts_total_usd": 80.22,
+  "plan_errors": []
+ }
+}

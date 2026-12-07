@@ -1,0 +1,113 @@
+{
+ "idea": "A desk focus timer: turn a knob to set the minutes, press it to start, a light ring counts down and a buzzer beeps when time is up.",
+ "planted": false,
+ "model": "Claude Opus 5.5",
+ "recorded": "2026-12-07",
+ "plans": [
+  {
+   "name": "Knob Focus Timer",
+   "summary": "You turn the knob to set 1 to 60 minutes and press it to start, then a light ring counts down and a beep tells you when your focus session ends.",
+   "parts": [
+    {
+     "id": "xiao_esp32s3",
+     "qty": 1,
+     "role": "Runs the timer, reads the knob, drives ring and buzzer"
+    },
+    {
+     "id": "rotary_encoder",
+     "qty": 1,
+     "role": "Sets minutes by turning; press starts, pauses or resets"
+    },
+    {
+     "id": "neopixel_ring12",
+     "qty": 1,
+     "role": "Shows set time and the countdown as lit LEDs"
+    },
+    {
+     "id": "buzzer",
+     "qty": 1,
+     "role": "Beeps when the time is up"
+    }
+   ],
+   "pins": [
+    {
+     "part": "rotary_encoder",
+     "unit": 1,
+     "signal": "A",
+     "gpio": 1
+    },
+    {
+     "part": "rotary_encoder",
+     "unit": 1,
+     "signal": "B",
+     "gpio": 2
+    },
+    {
+     "part": "rotary_encoder",
+     "unit": 1,
+     "signal": "SW",
+     "gpio": 3
+    },
+    {
+     "part": "neopixel_ring12",
+     "unit": 1,
+     "signal": "DIN",
+     "gpio": 4
+    },
+    {
+     "part": "buzzer",
+     "unit": 1,
+     "signal": "PWM",
+     "gpio": 7
+    }
+   ],
+   "missing": [],
+   "enclosure": {
+    "color": "sage"
+   },
+   "firmware": "In SET mode, each encoder detent changes the time by 1 minute, from 1 to 60, and the default is 25. The ring shows the set time in blue: each LED is 5 minutes, and the last LED is dimmed in proportion to the leftover minutes. A short press starts the countdown, and the lit arc shrinks smoothly from green to amber in the last 20% and red in the last minute. A short press pauses or resumes the timer, and a 1 s long press cancels it and goes back to SET. When the time reaches 0, the buzzer plays 3 groups of 2 kHz beeps over about 5 s while the ring flashes red; any press stops the alarm. Use internal pull-ups on A, B and SW, debounce the switch for 30 ms, and cap the ring brightness at about 40/255.",
+   "seconds": 70.7
+  }
+ ],
+ "codes": [
+  {
+   "sketch": "// Knob Focus Timer for Seeed XIAO ESP32-S3\n#include <Adafruit_NeoPixel.h>\n\n// ---- Pin map (GPIO numbers) ----\nconst uint8_t ENC_A_PIN   = 1;   // D0\nconst uint8_t ENC_B_PIN   = 2;   // D1\nconst uint8_t ENC_SW_PIN  = 3;   // D2\nconst uint8_t RING_PIN    = 4;   // D3\nconst uint8_t BUZZER_PIN  = 7;   // D8\n\n// ---- Settings ----\nconst uint8_t RING_LEDS        = 12;\nconst uint8_t RING_BRIGHTNESS  = 40;    // cap for USB power\nconst int MIN_MINUTES          = 1;\nconst int MAX_MINUTES          = 60;\nconst int DEFAULT_MINUTES      = 25;\nconst int MINUTES_PER_LED      = 5;\nconst int COUNTS_PER_DETENT    = 2;     // A-pin edges per click\nconst int ENC_DIRECTION        = 1;     // set to -1 if knob feels reversed\nconst unsigned long DEBOUNCE_MS    = 30;\nconst unsigned long LONG_PRESS_MS  = 1000;\nconst unsigned long RING_UPDATE_MS = 20;\nconst unsigned long PRINT_EVERY_MS = 10000;\n\n// Alarm: 3 groups of 3 beeps at 2 kHz over about 5 s\nconst unsigned int  ALARM_FREQ_HZ    = 2000;\nconst unsigned long ALARM_TOTAL_MS   = 5000;\nconst int           ALARM_GROUPS     = 3;\nconst unsigned long GROUP_PERIOD_MS  = 1700;\nconst int           BEEPS_PER_GROUP  = 3;\nconst unsigned long BEEP_PERIOD_MS   = 250;\nconst unsigned long BEEP_ON_MS       = 150;\nconst unsigned long FLASH_HALF_MS    = 250;\n\nAdafruit_NeoPixel ring(RING_LEDS, RING_PIN, NEO_GRB + NEO_KHZ800);\n\n// ---- Encoder (interrupt on A) ----\nvolatile long encCount = 0;\nportMUX_TYPE encMux = portMUX_INITIALIZER_UNLOCKED;\n\nvoid IRAM_ATTR onEncA() {\n  bool a = digitalRead(ENC_A_PIN);\n  bool b = digitalRead(ENC_B_PIN);\n  portENTER_CRITICAL_ISR(&encMux);\n  encCount += (a != b) ? 1 : -1;\n  portEXIT_CRITICAL_ISR(&encMux);\n}\n\nint readDetents() {\n  portENTER_CRITICAL(&encMux);\n  long c = encCount;\n  long d = c / COUNTS_PER_DETENT;\n  encCount = c - d * COUNTS_PER_DETENT;\n  portEXIT_CRITICAL(&encMux);\n  return (int)d * ENC_DIRECTION;\n}\n\n// ---- Button ----\nenum BtnEvent { BTN_NONE, BTN_DOWN, BTN_SHORT, BTN_LONG };\nbool swStable = HIGH;\nbool swLastRead = HIGH;\nunsigned long swChangeAt = 0;\nunsigned long pressStart = 0;\nbool pressUsed = false;   // true = no short/long event for this press\n\nBtnEvent pollButton() {\n  unsigned long now = millis();\n  bool r = digitalRead(ENC_SW_PIN);\n  if (r != swLastRead) { swLastRead = r; swChangeAt = now; }\n  if ((now - swChangeAt) >= DEBOUNCE_MS && r != swStable) {\n    swStable = r;\n    if (swStable == LOW) {\n      pressStart = now;\n      pressUsed = false;\n      return BTN_DOWN;\n    }\n    return pressUsed ? BTN_NONE : BTN_SHORT;\n  }\n  if (swStable == LOW && !pressUsed && (now - pressStart) >= LONG_PRESS_MS) {\n    pressUsed = true;\n    return BTN_LONG;\n  }\n  return BTN_NONE;\n}\n\n// ---- Timer state ----\nenum Mode { MODE_SET, MODE_RUN, MODE_PAUSE, MODE_ALARM };\nMode mode = MODE_SET;\nint setMinutes = DEFAULT_MINUTES;\nunsigned long totalMs = 0;\nunsigned long remainingMs = 0;\nunsigned long endAt = 0;\nunsigned long alarmStart = 0;\nunsigned long lastRingUpdate = 0;\nunsigned long lastPrint = 0;\nbool buzzerOn = false;\n\nvoid printTime(const char* label, unsigned long ms) {\n  unsigned long s = (ms + 999) / 1000;\n  Serial.printf(\"%s %02lu:%02lu\\n\", label, s / 60, s % 60);\n}\n\nuint32_t scaled(uint8_t r, uint8_t g, uint8_t b, float k) {\n  if (k < 0) k = 0;\n  if (k > 1) k = 1;\n  return ring.Color((uint8_t)(r * k), (uint8_t)(g * k), (uint8_t)(b * k));\n}\n\n// ---- Ring drawing ----\nvoid drawSet() {\n  int full = setMinutes / MINUTES_PER_LED;\n  int rem = setMinutes % MINUTES_PER_LED;\n  for (int i = 0; i < RING_LEDS; i++) {\n    if (i < full)                 ring.setPixelColor(i, scaled(0, 0, 255, 1.0f));\n    else if (i == full && rem > 0) ring.setPixelColor(i, scaled(0, 0, 255, (float)rem / MINUTES_PER_LED));\n    else                          ring.setPixelColor(i, 0);\n  }\n}\n\nvoid drawCountdown(unsigned long rem, float dim) {\n  float frac = (totalMs > 0) ? (float)rem / (float)totalMs : 0;\n  float lit = frac * RING_LEDS;\n  uint8_t r = 0, g = 255, b = 0;                 // green\n  if (rem <= 60000UL)      { r = 255; g = 0;   } // red, last minute\n  else if (frac <= 0.20f)  { r = 255; g = 120; } // amber, last 20%\n  for (int i = 0; i < RING_LEDS; i++) {\n    float k = lit - i;                           // 1 = full, 0..1 = partial\n    ring.setPixelColor(i, k > 0 ? scaled(r, g, b, (k > 1 ? 1 : k) * dim) : 0);\n  }\n}\n\nvoid drawAlarm(unsigned long t) {\n  bool on = ((t / FLASH_HALF_MS) % 2) == 0;\n  for (int i = 0; i < RING_LEDS; i++) {\n    ring.setPixelColor(i, on ? ring.Color(255, 0, 0) : 0);\n  }\n}\n\n// ---- Mode changes ----\nvoid enterSet() {\n  if (buzzerOn) { noTone(BUZZER_PIN); buzzerOn = false; }\n  mode = MODE_SET;\n  readDetents();  // drop stray turns\n  Serial.printf(\"SET mode: %d min. Turn to change, press to start.\\n\", setMinutes);\n}\n\nvoid startTimer() {\n  totalMs = (unsigned long)setMinutes * 60000UL;\n  remainingMs = totalMs;\n  endAt = millis() + totalMs;\n  lastPrint = millis();\n  mode = MODE_RUN;\n  Serial.printf(\"Started: %d min focus session.\\n\", setMinutes);\n}\n\nvoid startAlarm() {\n  mode = MODE_ALARM;\n  alarmStart = millis();\n  remainingMs = 0;\n  Serial.println(\"Time is up! Press the knob to stop the alarm.\");\n}\n\n// ---- Alarm sound (non-blocking) ----\nvoid updateAlarmSound(unsigned long t) {\n  bool want = false;\n  int group = t / GROUP_PERIOD_MS;\n  if (group < ALARM_GROUPS) {\n    unsigned long inGroup = t % GROUP_PERIOD_MS;\n    int beep = inGroup / BEEP_PERIOD_MS;\n    want = (beep < BEEPS_PER_GROUP) && ((inGroup % BEEP_PERIOD_MS) < BEEP_ON_MS);\n  }\n  if (want && !buzzerOn)      { tone(BUZZER_PIN, ALARM_FREQ_HZ); buzzerOn = true; }\n  else if (!want && buzzerOn) { noTone(BUZZER_PIN); buzzerOn = false; }\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  unsigned long t0 = millis();\n  while (!Serial && millis() - t0 < 3000) { delay(10); }\n  Serial.println();\n  Serial.println(\"=== Knob Focus Timer ===\");\n\n  pinMode(ENC_A_PIN, INPUT_PULLUP);\n  pinMode(ENC_B_PIN, INPUT_PULLUP);\n  pinMode(ENC_SW_PIN, INPUT_PULLUP);\n  pinMode(BUZZER_PIN, OUTPUT);\n  attachInterrupt(digitalPinToInterrupt(ENC_A_PIN), onEncA, CHANGE);\n\n  ring.begin();\n  ring.setBrightness(RING_BRIGHTNESS);\n  ring.clear();\n  ring.show();\n\n  // Self test: short wipe and beep\n  Serial.println(\"Self test: the ring should wipe white and the buzzer should chirp.\");\n  for (int i = 0; i < RING_LEDS; i++) {\n    ring.setPixelColor(i, ring.Color(80, 80, 80));\n    ring.show();\n    delay(25);\n  }\n  tone(BUZZER_PIN, ALARM_FREQ_HZ, 80);\n  delay(120);\n  noTone(BUZZER_PIN);\n  Serial.println(\"No light? Check ring DIN -> GPIO4, 5V and GND.\");\n  Serial.println(\"No chirp? Check buzzer -> GPIO7 and GND.\");\n\n  // Button check\n  swStable = swLastRead = digitalRead(ENC_SW_PIN);\n  if (swStable == LOW) {\n    pressUsed = true;  // ignore this press\n    Serial.println(\"Warning: button reads pressed at boot. Check SW -> GPIO3 and GND wiring.\");\n  }\n\n  enterSet();\n}\n\nvoid loop() {\n  unsigned long now = millis();\n  BtnEvent ev = pollButton();\n  int turns = readDetents();\n\n  switch (mode) {\n    case MODE_SET:\n      if (turns != 0) {\n        setMinutes = constrain(setMinutes + turns, MIN_MINUTES, MAX_MINUTES);\n        Serial.printf(\"Set time: %d min\\n\", setMinutes);\n      }\n      if (ev == BTN_SHORT) startTimer();\n      break;\n\n    case MODE_RUN: {\n      long left = (long)(endAt - now);\n      if (left <= 0) { startAlarm(); break; }\n      remainingMs = (unsigned long)left;\n      if (now - lastPrint >= PRINT_EVERY_MS) {\n        lastPrint = now;\n        printTime(\"Remaining:\", remainingMs);\n      }\n      if (ev == BTN_SHORT) {\n        mode = MODE_PAUSE;\n        printTime(\"Paused at\", remainingMs);\n      } else if (ev == BTN_LONG) {\n        Serial.println(\"Cancelled.\");\n        enterSet();\n      }\n      break;\n    }\n\n    case MODE_PAUSE:\n      if (ev == BTN_SHORT) {\n        endAt = now + remainingMs;\n        lastPrint = now;\n        mode = MODE_RUN;\n        printTime(\"Resumed with\", remainingMs);\n      } else if (ev == BTN_LONG) {\n        Serial.println(\"Cancelled.\");\n        enterSet();\n      }\n      break;\n\n    case MODE_ALARM: {\n      unsigned long t = now - alarmStart;\n      if (ev == BTN_DOWN) {\n        pressUsed = true;  // this press only stops the alarm\n        Serial.println(\"Alarm stopped.\");\n        enterSet();\n        break;\n      }\n      if (t >= ALARM_TOTAL_MS) {\n        Serial.println(\"Alarm finished.\");\n        enterSet();\n        break;\n      }\n      updateAlarmSound(t);\n      break;\n    }\n  }\n\n  // Ring refresh, rate limited\n  if (now - lastRingUpdate >= RING_UPDATE_MS) {\n    lastRingUpdate = now;\n    switch (mode) {\n      case MODE_SET:   drawSet(); break;\n      case MODE_RUN:   drawCountdown(remainingMs, 1.0f); break;\n      case MODE_PAUSE: drawCountdown(remainingMs, ((now / 500) % 2) ? 1.0f : 0.25f); break;\n      case MODE_ALARM: drawAlarm(now - alarmStart); break;\n    }\n    ring.show();\n  }\n}\n",
+   "notes": "Wire encoder A to GPIO1, B to GPIO2, SW to GPIO3, and the encoder common pin to GND. Wire ring DIN to GPIO4 with 5V and GND, and the buzzer to GPIO7 and GND; if the knob turns backwards, set ENC_DIRECTION to -1.",
+   "complete": true,
+   "seconds": 99.6
+  },
+  {
+   "sketch": "// Knob Focus Timer for Seeed XIAO ESP32-S3\n#include <Adafruit_NeoPixel.h>\n\n// ---- Types (declared first so auto prototypes can see them) ----\nenum BtnEvent { BTN_NONE, BTN_DOWN, BTN_SHORT, BTN_LONG };\nenum Mode { MODE_SET, MODE_RUN, MODE_PAUSE, MODE_ALARM };\n\n// ---- Pin map (GPIO numbers) ----\nconst uint8_t ENC_A_PIN   = 1;   // D0\nconst uint8_t ENC_B_PIN   = 2;   // D1\nconst uint8_t ENC_SW_PIN  = 3;   // D2\nconst uint8_t RING_PIN    = 4;   // D3\nconst uint8_t BUZZER_PIN  = 7;   // D8\n\n// ---- Settings ----\nconst uint8_t RING_LEDS        = 12;\nconst uint8_t RING_BRIGHTNESS  = 40;    // cap for USB power\nconst int MIN_MINUTES          = 1;\nconst int MAX_MINUTES          = 60;\nconst int DEFAULT_MINUTES      = 25;\nconst int MINUTES_PER_LED      = 5;\nconst int COUNTS_PER_DETENT    = 2;     // A-pin edges per click\nconst int ENC_DIRECTION        = 1;     // set to -1 if knob feels reversed\nconst unsigned long DEBOUNCE_MS    = 30;\nconst unsigned long LONG_PRESS_MS  = 1000;\nconst unsigned long RING_UPDATE_MS = 20;\nconst unsigned long PRINT_EVERY_MS = 10000;\n\n// Alarm: 3 groups of 3 beeps at 2 kHz over about 5 s\nconst unsigned int  ALARM_FREQ_HZ    = 2000;\nconst unsigned long ALARM_TOTAL_MS   = 5000;\nconst int           ALARM_GROUPS     = 3;\nconst unsigned long GROUP_PERIOD_MS  = 1700;\nconst int           BEEPS_PER_GROUP  = 3;\nconst unsigned long BEEP_PERIOD_MS   = 250;\nconst unsigned long BEEP_ON_MS       = 150;\nconst unsigned long FLASH_HALF_MS    = 250;\n\nAdafruit_NeoPixel ring(RING_LEDS, RING_PIN, NEO_GRB + NEO_KHZ800);\n\n// ---- Encoder (interrupt on A) ----\nvolatile long encCount = 0;\nportMUX_TYPE encMux = portMUX_INITIALIZER_UNLOCKED;\n\nvoid IRAM_ATTR onEncA() {\n  bool a = digitalRead(ENC_A_PIN);\n  bool b = digitalRead(ENC_B_PIN);\n  portENTER_CRITICAL_ISR(&encMux);\n  encCount += (a != b) ? 1 : -1;\n  portEXIT_CRITICAL_ISR(&encMux);\n}\n\nint readDetents() {\n  portENTER_CRITICAL(&encMux);\n  long c = encCount;\n  long d = c / COUNTS_PER_DETENT;\n  encCount = c - d * COUNTS_PER_DETENT;\n  portEXIT_CRITICAL(&encMux);\n  return (int)d * ENC_DIRECTION;\n}\n\n// ---- Button ----\nbool swStable = HIGH;\nbool swLastRead = HIGH;\nunsigned long swChangeAt = 0;\nunsigned long pressStart = 0;\nbool pressUsed = false;   // true = no short/long event for this press\n\nBtnEvent pollButton() {\n  unsigned long now = millis();\n  bool r = digitalRead(ENC_SW_PIN);\n  if (r != swLastRead) { swLastRead = r; swChangeAt = now; }\n  if ((now - swChangeAt) >= DEBOUNCE_MS && r != swStable) {\n    swStable = r;\n    if (swStable == LOW) {\n      pressStart = now;\n      pressUsed = false;\n      return BTN_DOWN;\n    }\n    return pressUsed ? BTN_NONE : BTN_SHORT;\n  }\n  if (swStable == LOW && !pressUsed && (now - pressStart) >= LONG_PRESS_MS) {\n    pressUsed = true;\n    return BTN_LONG;\n  }\n  return BTN_NONE;\n}\n\n// ---- Timer state ----\nMode mode = MODE_SET;\nint setMinutes = DEFAULT_MINUTES;\nunsigned long totalMs = 0;\nunsigned long remainingMs = 0;\nunsigned long endAt = 0;\nunsigned long alarmStart = 0;\nunsigned long lastRingUpdate = 0;\nunsigned long lastPrint = 0;\nbool buzzerOn = false;\n\nvoid printTime(const char* label, unsigned long ms) {\n  unsigned long s = (ms + 999) / 1000;\n  Serial.printf(\"%s %02lu:%02lu\\n\", label, s / 60, s % 60);\n}\n\nuint32_t scaled(uint8_t r, uint8_t g, uint8_t b, float k) {\n  if (k < 0) k = 0;\n  if (k > 1) k = 1;\n  return ring.Color((uint8_t)(r * k), (uint8_t)(g * k), (uint8_t)(b * k));\n}\n\n// ---- Ring drawing ----\nvoid drawSet() {\n  int full = setMinutes / MINUTES_PER_LED;\n  int rem = setMinutes % MINUTES_PER_LED;\n  for (int i = 0; i < RING_LEDS; i++) {\n    if (i < full)                  ring.setPixelColor(i, scaled(0, 0, 255, 1.0f));\n    else if (i == full && rem > 0) ring.setPixelColor(i, scaled(0, 0, 255, (float)rem / MINUTES_PER_LED));\n    else                           ring.setPixelColor(i, 0);\n  }\n}\n\nvoid drawCountdown(unsigned long rem, float dim) {\n  float frac = (totalMs > 0) ? (float)rem / (float)totalMs : 0;\n  float lit = frac * RING_LEDS;\n  uint8_t r = 0, g = 255, b = 0;                 // green\n  if (rem <= 60000UL)      { r = 255; g = 0;   } // red, last minute\n  else if (frac <= 0.20f)  { r = 255; g = 120; } // amber, last 20%\n  for (int i = 0; i < RING_LEDS; i++) {\n    float k = lit - i;                           // 1 = full, 0..1 = partial\n    ring.setPixelColor(i, k > 0 ? scaled(r, g, b, (k > 1 ? 1 : k) * dim) : 0);\n  }\n}\n\nvoid drawAlarm(unsigned long t) {\n  bool on = ((t / FLASH_HALF_MS) % 2) == 0;\n  for (int i = 0; i < RING_LEDS; i++) {\n    ring.setPixelColor(i, on ? ring.Color(255, 0, 0) : 0);\n  }\n}\n\n// ---- Mode changes ----\nvoid enterSet() {\n  if (buzzerOn) { noTone(BUZZER_PIN); buzzerOn = false; }\n  mode = MODE_SET;\n  readDetents();  // drop stray turns\n  Serial.printf(\"SET mode: %d min. Turn to change, press to start.\\n\", setMinutes);\n}\n\nvoid startTimer() {\n  totalMs = (unsigned long)setMinutes * 60000UL;\n  remainingMs = totalMs;\n  endAt = millis() + totalMs;\n  lastPrint = millis();\n  mode = MODE_RUN;\n  Serial.printf(\"Started: %d min focus session.\\n\", setMinutes);\n}\n\nvoid startAlarm() {\n  mode = MODE_ALARM;\n  alarmStart = millis();\n  remainingMs = 0;\n  Serial.println(\"Time is up! Press the knob to stop the alarm.\");\n}\n\n// ---- Alarm sound (non-blocking) ----\nvoid updateAlarmSound(unsigned long t) {\n  bool want = false;\n  int group = t / GROUP_PERIOD_MS;\n  if (group < ALARM_GROUPS) {\n    unsigned long inGroup = t % GROUP_PERIOD_MS;\n    int beep = inGroup / BEEP_PERIOD_MS;\n    want = (beep < BEEPS_PER_GROUP) && ((inGroup % BEEP_PERIOD_MS) < BEEP_ON_MS);\n  }\n  if (want && !buzzerOn)      { tone(BUZZER_PIN, ALARM_FREQ_HZ); buzzerOn = true; }\n  else if (!want && buzzerOn) { noTone(BUZZER_PIN); buzzerOn = false; }\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  unsigned long t0 = millis();\n  while (!Serial && millis() - t0 < 3000) { delay(10); }\n  Serial.println();\n  Serial.println(\"=== Knob Focus Timer ===\");\n\n  pinMode(ENC_A_PIN, INPUT_PULLUP);\n  pinMode(ENC_B_PIN, INPUT_PULLUP);\n  pinMode(ENC_SW_PIN, INPUT_PULLUP);\n  pinMode(BUZZER_PIN, OUTPUT);\n  attachInterrupt(digitalPinToInterrupt(ENC_A_PIN), onEncA, CHANGE);\n\n  ring.begin();\n  ring.setBrightness(RING_BRIGHTNESS);\n  ring.clear();\n  ring.show();\n\n  // Self test: short wipe and beep\n  Serial.println(\"Self test: the ring should wipe white and the buzzer should chirp.\");\n  for (int i = 0; i < RING_LEDS; i++) {\n    ring.setPixelColor(i, ring.Color(80, 80, 80));\n    ring.show();\n    delay(25);\n  }\n  tone(BUZZER_PIN, ALARM_FREQ_HZ, 80);\n  delay(120);\n  noTone(BUZZER_PIN);\n  Serial.println(\"No light? Check ring DIN -> GPIO4, 5V and GND.\");\n  Serial.println(\"No chirp? Check buzzer -> GPIO7 and GND.\");\n\n  // Button check\n  swStable = swLastRead = digitalRead(ENC_SW_PIN);\n  if (swStable == LOW) {\n    pressUsed = true;  // ignore this press\n    Serial.println(\"Warning: button reads pressed at boot. Check SW -> GPIO3 and GND wiring.\");\n  }\n\n  enterSet();\n}\n\nvoid loop() {\n  unsigned long now = millis();\n  BtnEvent ev = pollButton();\n  int turns = readDetents();\n\n  switch (mode) {\n    case MODE_SET:\n      if (turns != 0) {\n        setMinutes = constrain(setMinutes + turns, MIN_MINUTES, MAX_MINUTES);\n        Serial.printf(\"Set time: %d min\\n\", setMinutes);\n      }\n      if (ev == BTN_SHORT) startTimer();\n      break;\n\n    case MODE_RUN: {\n      long left = (long)(endAt - now);\n      if (left <= 0) { startAlarm(); break; }\n      remainingMs = (unsigned long)left;\n      if (now - lastPrint >= PRINT_EVERY_MS) {\n        lastPrint = now;\n        printTime(\"Remaining:\", remainingMs);\n      }\n      if (ev == BTN_SHORT) {\n        mode = MODE_PAUSE;\n        printTime(\"Paused at\", remainingMs);\n      } else if (ev == BTN_LONG) {\n        Serial.println(\"Cancelled.\");\n        enterSet();\n      }\n      break;\n    }\n\n    case MODE_PAUSE:\n      if (ev == BTN_SHORT) {\n        endAt = now + remainingMs;\n        lastPrint = now;\n        mode = MODE_RUN;\n        printTime(\"Resumed with\", remainingMs);\n      } else if (ev == BTN_LONG) {\n        Serial.println(\"Cancelled.\");\n        enterSet();\n      }\n      break;\n\n    case MODE_ALARM: {\n      unsigned long t = now - alarmStart;\n      if (ev == BTN_DOWN) {\n        pressUsed = true;  // this press only stops the alarm\n        Serial.println(\"Alarm stopped.\");\n        enterSet();\n        break;\n      }\n      if (t >= ALARM_TOTAL_MS) {\n        Serial.println(\"Alarm finished.\");\n        enterSet();\n        break;\n      }\n      updateAlarmSound(t);\n      break;\n    }\n  }\n\n  // Ring refresh, rate limited\n  if (now - lastRingUpdate >= RING_UPDATE_MS) {\n    lastRingUpdate = now;\n    switch (mode) {\n      case MODE_SET:   drawSet(); break;\n      case MODE_RUN:   drawCountdown(remainingMs, 1.0f); break;\n      case MODE_PAUSE: drawCountdown(remainingMs, ((now / 500) % 2) ? 1.0f : 0.25f); break;\n      case MODE_ALARM: drawAlarm(now - alarmStart); break;\n    }\n    ring.show();\n  }\n}\n",
+   "notes": "I moved the enum declarations above all functions, so the Arduino auto-prototype for pollButton() can see BtnEvent.",
+   "complete": true,
+   "seconds": 54.4
+  }
+ ],
+ "compiles": [
+  {
+   "ok": false,
+   "log": "\u001b[92mUsed library\u001b[0m      \u001b[92mVersion\u001b[0m \u001b[90mPath\u001b[0m\n\u001b[93mAdafruit NeoPixel\u001b[0m 1.15.6  \u001b[90m/opt/arduino/user/libraries/Adafruit_NeoPixel\u001b[0m\n\n\u001b[92mUsed platform\u001b[0m \u001b[92mVersion\u001b[0m \u001b[90mPath\u001b[0m\n\u001b[93mesp32:esp32\u001b[0m   4.0.0   \u001b[90m/opt/arduino/data/packages/esp32/hardware/esp32/4.0.0\u001b[0m\n\n/tmp/sketch/sketch.ino:66:1: error: 'BtnEvent' does not name a type\n   66 | BtnEvent pollButton() {\n      | ^~~~~~~~\nError during build: exit status 1",
+   "seconds": 6.4,
+   "errors": "/tmp/sketch/sketch.ino:66:1: error: 'BtnEvent' does not name a type\nError during build: exit status 1"
+  },
+  {
+   "ok": true,
+   "log": "Sketch uses 314167 bytes (9%) of program storage space. Maximum is 3342336 bytes.\nGlobal variables use 23612 bytes (7%) of dynamic memory, leaving 304068 bytes for local variables. Maximum is 327680 bytes.",
+   "seconds": 8.7,
+   "bin_size": 380928,
+   "flash_used": "314,167 bytes (9% of flash)",
+   "bin": "focus-timer.bin"
+  }
+ ],
+ "check": {
+  "enclosure_mm": [
+   83,
+   55,
+   22
+  ],
+  "solids": 23,
+  "grams": 35,
+  "parts_total_usd": 45.99,
+  "plan_errors": []
+ }
+}

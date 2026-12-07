@@ -1,0 +1,16 @@
+{
+  "name": "firmloop",
+  "private": true,
+  "type": "module",
+  "description": "Describe a device, get the 3D design, the parts list and the firmware.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "record": "node scripts/record.mjs"
+  },
+  "devDependencies": {
+    "exceljs": "4.4.0",
+    "replicad": "1.2.1",
+    "replicad-opencascadejs": "1.2.1"
+  },
+  "license": "MIT"
+}

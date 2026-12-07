@@ -1,0 +1,117 @@
+{
+ "idea": "A doorbell for my flat: when someone walks up or presses the button it plays a chime and flashes a light ring.",
+ "planted": false,
+ "model": "Claude Opus 5.5",
+ "recorded": "2026-12-07",
+ "plans": [
+  {
+   "name": "Flat Doorbell Chime",
+   "summary": "It plays a chime and flashes a light ring when someone presses the button or walks up to your door.",
+   "parts": [
+    {
+     "id": "xiao_esp32s3",
+     "qty": 1,
+     "role": "Main controller; reads the sensors and drives the chime and lights"
+    },
+    {
+     "id": "pir",
+     "qty": 1,
+     "role": "Detects a person walking up to the door"
+    },
+    {
+     "id": "button_12mm",
+     "qty": 1,
+     "role": "Doorbell push button for visitors"
+    },
+    {
+     "id": "amp_i2s",
+     "qty": 1,
+     "role": "Amplifies the chime sound for the speaker"
+    },
+    {
+     "id": "speaker",
+     "qty": 1,
+     "role": "Plays the doorbell chime"
+    },
+    {
+     "id": "neopixel_ring12",
+     "qty": 1,
+     "role": "Flashing light ring around the button"
+    }
+   ],
+   "pins": [
+    {
+     "part": "pir",
+     "unit": 1,
+     "signal": "OUT",
+     "gpio": 1
+    },
+    {
+     "part": "button_12mm",
+     "unit": 1,
+     "signal": "IN",
+     "gpio": 2
+    },
+    {
+     "part": "neopixel_ring12",
+     "unit": 1,
+     "signal": "DIN",
+     "gpio": 3
+    },
+    {
+     "part": "amp_i2s",
+     "unit": 1,
+     "signal": "BCLK",
+     "gpio": 7
+    },
+    {
+     "part": "amp_i2s",
+     "unit": 1,
+     "signal": "LRC",
+     "gpio": 8
+    },
+    {
+     "part": "amp_i2s",
+     "unit": 1,
+     "signal": "DIN",
+     "gpio": 9
+    }
+   ],
+   "missing": [],
+   "enclosure": {
+    "color": "white"
+   },
+   "firmware": "The button input uses INPUT_PULLUP and a 30 ms debounce. A press plays a two-tone \"ding-dong\" chime (659 Hz for 400 ms, then 523 Hz for 600 ms). The firmware builds the chime as sine waves and sends it to the MAX98357A through the ESP32 core I2S driver at 16 kHz. During the chime the NeoPixel ring flashes warm white 6 times at 50% brightness, then turns off. When the PIR goes HIGH, it plays a short soft single tone (880 Hz, 200 ms) and shows a slow blue pulse for 3 seconds. Motion has a 60-second cooldown and the button has a 5-second cooldown, so the chime does not repeat over and over.",
+   "seconds": 36.7
+  }
+ ],
+ "codes": [
+  {
+   "sketch": "// Flat Doorbell Chime - XIAO ESP32-S3\n#include <Adafruit_NeoPixel.h>\n#include <ESP_I2S.h>\n#include <math.h>\n\n// ---- Pins (GPIO numbers) ----\nconst int PIN_PIR      = 1;   // PIR OUT (D0)\nconst int PIN_BUTTON   = 2;   // Button IN (D1)\nconst int PIN_RING     = 3;   // NeoPixel DIN (D2)\nconst int PIN_I2S_BCLK = 7;   // MAX98357A BCLK (D8)\nconst int PIN_I2S_LRC  = 8;   // MAX98357A LRC (D9)\nconst int PIN_I2S_DIN  = 9;   // MAX98357A DIN (D10)\nconst int PIN_USER_LED = 21;  // Onboard LED, active LOW\n\n// ---- Settings ----\nconst int      RING_LEDS          = 12;\nconst uint8_t  RING_BRIGHTNESS    = 40;     // Spec asks 50% (128); capped at 40 for USB power\nconst uint32_t SAMPLE_RATE        = 16000;\nconst uint32_t DEBOUNCE_MS        = 30;\nconst uint32_t BUTTON_COOLDOWN_MS = 5000;\nconst uint32_t MOTION_COOLDOWN_MS = 60000;\nconst uint32_t PIR_SETTLE_MS      = 30000;\nconst uint32_t CHIME_MS           = 1000;   // 400 + 600 ms\nconst int      FLASH_COUNT        = 6;\nconst uint32_t PULSE_TOTAL_MS     = 3000;\nconst uint32_t PULSE_PERIOD_MS    = 1500;\nconst uint32_t LIGHT_UPDATE_MS    = 20;\nconst int      AUDIO_CHUNK        = 256;    // samples per loop pass (16 ms)\n\n// ---- Sound sequences ----\nstruct ToneSeg { float freq; uint32_t ms; float amp; };\nconst ToneSeg CHIME_SEQ[] = { {659.0f, 400, 9000.0f}, {523.0f, 600, 9000.0f}, {0.0f, 150, 0.0f} };\nconst ToneSeg SOFT_SEQ[]  = { {880.0f, 200, 3000.0f}, {0.0f, 150, 0.0f} };  // trailing silence flushes DMA\n\n// ---- Objects ----\nAdafruit_NeoPixel ring(RING_LEDS, PIN_RING, NEO_GRB + NEO_KHZ800);\nI2SClass i2s;\nbool audioOk = false;\n\n// ---- Audio player state ----\nconst ToneSeg* seq = nullptr;\nint      seqCount = 0;\nint      segIdx = 0;\nuint32_t segSample = 0;\nuint32_t segTotal = 0;\nfloat    phase = 0.0f;\nbool     playing = false;\nbool     playingChime = false;\n\n// ---- Light state ----\nenum LightMode { LIGHT_OFF, LIGHT_FLASH, LIGHT_PULSE };\nLightMode lightMode = LIGHT_OFF;\nuint32_t lightStart = 0;\nuint32_t lastLightUpdate = 0;\n\n// ---- Input state ----\nbool     btnLastReading = false;\nbool     btnStable = false;\nuint32_t btnLastChange = 0;\nbool     buttonUsed = false;\nuint32_t lastButtonMs = 0;\n\nbool     pirReady = false;\nbool     pirLast = false;\nbool     motionUsed = false;\nuint32_t lastMotionMs = 0;\n\n// Start playing a tone sequence\nvoid startSound(const ToneSeg* s, int count, bool isChime) {\n  seq = s;\n  seqCount = count;\n  segIdx = 0;\n  segSample = 0;\n  segTotal = (SAMPLE_RATE * s[0].ms) / 1000;\n  phase = 0.0f;\n  playing = true;\n  playingChime = isChime;\n  digitalWrite(PIN_USER_LED, LOW);  // LED on while sound plays\n}\n\n// Feed one small chunk of samples to I2S\nvoid updateAudio() {\n  if (!playing) return;\n  static int16_t buf[AUDIO_CHUNK];\n  const uint32_t attack = SAMPLE_RATE * 5 / 1000;    // 5 ms fade in\n  const uint32_t release = SAMPLE_RATE * 40 / 1000;  // 40 ms fade out\n  int n = 0;\n\n  while (n < AUDIO_CHUNK && segIdx < seqCount) {\n    const ToneSeg& t = seq[segIdx];\n    float sample = 0.0f;\n    if (t.freq > 0.0f) {\n      float env = 1.0f;\n      if (segSample < attack) env = (float)segSample / attack;\n      uint32_t left = segTotal - segSample;\n      if (left < release) env = min(env, (float)left / release);\n      sample = t.amp * env * sinf(phase);\n      phase += 2.0f * PI * t.freq / SAMPLE_RATE;\n      if (phase > 2.0f * PI) phase -= 2.0f * PI;\n    }\n    buf[n++] = (int16_t)sample;\n\n    if (++segSample >= segTotal) {\n      segIdx++;\n      segSample = 0;\n      phase = 0.0f;\n      if (segIdx < seqCount) segTotal = (SAMPLE_RATE * seq[segIdx].ms) / 1000;\n    }\n  }\n\n  if (audioOk && n > 0) i2s.write((uint8_t*)buf, n * sizeof(int16_t));\n\n  if (segIdx >= seqCount) {\n    playing = false;\n    playingChime = false;\n    digitalWrite(PIN_USER_LED, HIGH);\n    Serial.println(\"Sound finished.\");\n  }\n}\n\n// Fill the whole ring with one color\nvoid fillRing(uint8_t r, uint8_t g, uint8_t b) {\n  for (int i = 0; i < RING_LEDS; i++) ring.setPixelColor(i, ring.Color(r, g, b));\n  ring.show();\n}\n\n// Run light animations without blocking\nvoid updateLights(uint32_t now) {\n  if (lightMode == LIGHT_OFF) return;\n  if (now - lastLightUpdate < LIGHT_UPDATE_MS) return;\n  lastLightUpdate = now;\n  uint32_t elapsed = now - lightStart;\n\n  if (lightMode == LIGHT_FLASH) {\n    uint32_t period = CHIME_MS / FLASH_COUNT;\n    if (elapsed >= period * FLASH_COUNT) {\n      fillRing(0, 0, 0);\n      lightMode = LIGHT_OFF;\n      return;\n    }\n    bool on = (elapsed % period) < (period / 2);\n    if (on) fillRing(255, 160, 60);  // warm white\n    else    fillRing(0, 0, 0);\n  } else if (lightMode == LIGHT_PULSE) {\n    if (elapsed >= PULSE_TOTAL_MS) {\n      fillRing(0, 0, 0);\n      lightMode = LIGHT_OFF;\n      return;\n    }\n    float level = (1.0f - cosf(2.0f * PI * elapsed / PULSE_PERIOD_MS)) * 0.5f;\n    fillRing(0, 0, (uint8_t)(255.0f * level));\n  }\n}\n\n// Button press after debounce\nvoid onButtonPressed(uint32_t now) {\n  if (buttonUsed && now - lastButtonMs < BUTTON_COOLDOWN_MS) {\n    uint32_t left = (BUTTON_COOLDOWN_MS - (now - lastButtonMs) + 999) / 1000;\n    Serial.printf(\"Button pressed, but cooldown is active (%lu s left).\\n\", (unsigned long)left);\n    return;\n  }\n  buttonUsed = true;\n  lastButtonMs = now;\n  Serial.println(\"Doorbell pressed! Playing ding-dong and flashing ring.\");\n  startSound(CHIME_SEQ, sizeof(CHIME_SEQ) / sizeof(CHIME_SEQ[0]), true);\n  lightMode = LIGHT_FLASH;\n  lightStart = now;\n  lastLightUpdate = 0;\n}\n\n// PIR rising edge\nvoid onMotion(uint32_t now) {\n  if (motionUsed && now - lastMotionMs < MOTION_COOLDOWN_MS) {\n    uint32_t left = (MOTION_COOLDOWN_MS - (now - lastMotionMs) + 999) / 1000;\n    Serial.printf(\"Motion seen, but cooldown is active (%lu s left).\\n\", (unsigned long)left);\n    return;\n  }\n  if (playingChime || lightMode == LIGHT_FLASH) {\n    Serial.println(\"Motion seen during doorbell chime; skipping motion tone.\");\n    return;\n  }\n  motionUsed = true;\n  lastMotionMs = now;\n  Serial.println(\"Someone is at the door (motion). Soft tone and blue pulse.\");\n  startSound(SOFT_SEQ, sizeof(SOFT_SEQ) / sizeof(SOFT_SEQ[0]), false);\n  lightMode = LIGHT_PULSE;\n  lightStart = now;\n  lastLightUpdate = 0;\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  uint32_t t0 = millis();\n  while (!Serial && millis() - t0 < 3000) delay(10);\n  Serial.println();\n  Serial.println(\"=== Flat Doorbell Chime starting ===\");\n\n  pinMode(PIN_USER_LED, OUTPUT);\n  digitalWrite(PIN_USER_LED, HIGH);  // off\n  pinMode(PIN_BUTTON, INPUT_PULLUP);\n  pinMode(PIN_PIR, INPUT_PULLDOWN);  // reads LOW if PIR is missing\n\n  ring.begin();\n  ring.setBrightness(RING_BRIGHTNESS);\n  fillRing(0, 0, 0);\n  Serial.printf(\"NeoPixel ring ready on GPIO%d (brightness %d).\\n\", PIN_RING, RING_BRIGHTNESS);\n\n  i2s.setPins(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DIN);\n  audioOk = i2s.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO);\n  if (audioOk) {\n    Serial.println(\"I2S audio ready (16 kHz, 16-bit mono).\");\n  } else {\n    Serial.println(\"WARNING: I2S audio failed to start. Check MAX98357A wiring (BCLK=GPIO7, LRC=GPIO8, DIN=GPIO9).\");\n    Serial.println(\"Lights will still work without sound.\");\n  }\n\n  if (digitalRead(PIN_BUTTON) == LOW) {\n    Serial.println(\"WARNING: Button reads pressed at boot. Check it goes from GPIO2 to GND only.\");\n  }\n  btnLastReading = btnStable = (digitalRead(PIN_BUTTON) == LOW);\n  btnLastChange = millis();\n\n  Serial.println(\"PIR warming up for 30 s. Button works now.\");\n}\n\nvoid loop() {\n  uint32_t now = millis();\n\n  // Button debounce\n  bool reading = (digitalRead(PIN_BUTTON) == LOW);\n  if (reading != btnLastReading) {\n    btnLastReading = reading;\n    btnLastChange = now;\n  }\n  if (now - btnLastChange >= DEBOUNCE_MS && reading != btnStable) {\n    btnStable = reading;\n    if (btnStable) onButtonPressed(now);\n  }\n\n  // PIR after settle time\n  if (!pirReady && now >= PIR_SETTLE_MS) {\n    pirReady = true;\n    pirLast = (digitalRead(PIN_PIR) == HIGH);\n    Serial.println(\"PIR ready. Watching for visitors.\");\n    if (pirLast) Serial.println(\"Note: PIR is HIGH right now; waiting for it to go LOW first.\");\n  }\n  if (pirReady) {\n    bool motion = (digitalRead(PIN_PIR) == HIGH);\n    if (motion && !pirLast) onMotion(now);\n    pirLast = motion;\n  }\n\n  updateAudio();\n  updateLights(now);\n}\n",
+   "notes": "Wire the button from GPIO2 to GND, and power the PIR, amplifier and ring from 5V and GND. Brightness is capped at 40 for USB safety, so set RING_BRIGHTNESS to 128 for true 50% on a 5V supply.",
+   "complete": true,
+   "seconds": 123.7
+  }
+ ],
+ "compiles": [
+  {
+   "ok": true,
+   "log": "Sketch uses 336305 bytes (10%) of program storage space. Maximum is 3342336 bytes.\nGlobal variables use 23488 bytes (7%) of dynamic memory, leaving 304192 bytes for local variables. Maximum is 327680 bytes.",
+   "seconds": 15.3,
+   "bin_size": 405504,
+   "flash_used": "336,305 bytes (10% of flash)",
+   "bin": "doorbell.bin"
+  }
+ ],
+ "check": {
+  "enclosure_mm": [
+   61,
+   87,
+   28
+  ],
+  "solids": 28,
+  "grams": 44,
+  "parts_total_usd": 60.52,
+  "plan_errors": []
+ }
+}

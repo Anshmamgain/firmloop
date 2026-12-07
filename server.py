@@ -1,21 +1,23 @@
-"""firmloop: describe a device, get flashable ESP32 firmware.
+"""firmloop, run locally: describe a device, get the 3D design, the parts list and the firmware.
 
-Claude writes the Arduino sketch, a cloud compiler builds it, compile errors go back to Claude
-(up to 3 fixes), and the browser flashes the binary over Web Serial.
+  python3 server.py            then open http://127.0.0.1:8787
 
-  python3 server.py            then open http://127.0.0.1:8787 in Chrome or Edge
+The page does the work in the browser (the CAD kernel, the parts sheet, flashing over USB). This
+server adds the two things a browser cannot do on its own:
+
+  POST /api/claude    runs Claude through the Claude Code CLI on this machine, on your own Claude
+                      subscription, in an empty temp folder with no tools and no saved session
+  POST /api/compile   forwards a sketch to the compiler (the Docker image in compiler/, or AWS Lambda)
 
 Settings come from the environment or a .env file next to this script (see .env.example):
 
-  FIRMLOOP_CLAUDE   cli     Claude Code CLI on this machine, on your Claude subscription (default)
-                    api     Anthropic API: needs ANTHROPIC_API_KEY and `pip install anthropic`
-                    replay  a recorded run from examples/replay.json, for offline demos
-  COMPILER_URL      the compiler: a Lambda function URL, or the local Docker container (default)
-  COMPILER_TOKEN    sent as x-compiler-token when the compiler requires one
+  COMPILER_URL      a Lambda function URL, or the local Docker container (default)
+  COMPILER_TOKEN    sent with each compile when the compiler requires one
+  CLAUDE_MODEL      default claude-opus-5-5
+  CLAUDE_CAP_PER_HOUR  default 30
 """
 import json
 import os
-import re
 import ssl
 import subprocess
 import tempfile
@@ -26,9 +28,6 @@ import urllib.parse
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-
-import prompts
-from boards import BOARDS, DEFAULT_BOARD, board
 
 HERE = Path(__file__).resolve().parent
 
@@ -48,12 +47,11 @@ load_dotenv(HERE / ".env")
 RIE_PATH = "/2015-03-31/functions/function/invocations"
 COMPILER_URL = os.environ.get("COMPILER_URL", "http://localhost:9000" + RIE_PATH).rstrip("/")
 COMPILER_TOKEN = os.environ.get("COMPILER_TOKEN", "")
-BACKEND = os.environ.get("FIRMLOOP_CLAUDE", "cli")
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 CAP_PER_HOUR = int(os.environ.get("CLAUDE_CAP_PER_HOUR", "30"))
-REPLAY = HERE / "examples" / "replay.json"
-CLI_TIMEOUT = 240
+CLI_TIMEOUT = 300
+FQBN = "esp32:esp32:XIAO_ESP32S3"
 # python.org builds of Python ship without root certificates; use the system bundle when present.
 SSL_CTX = (ssl.create_default_context(cafile="/etc/ssl/cert.pem")
            if Path("/etc/ssl/cert.pem").exists() else ssl.create_default_context())
@@ -66,6 +64,7 @@ def call_compiler(route: str, body: dict | None = None) -> tuple[int, dict]:
     headers = {"content-type": "application/json"}
     if COMPILER_TOKEN:
         headers["x-compiler-token"] = COMPILER_TOKEN
+        headers["x-demo-token"] = COMPILER_TOKEN  # older deployments use this header name
     method = "GET" if body is None else "POST"
     local = COMPILER_URL.endswith(RIE_PATH)
     if local:
@@ -93,11 +92,10 @@ def call_compiler(route: str, body: dict | None = None) -> tuple[int, dict]:
 # --- Claude -------------------------------------------------------------------------------------
 _calls: list[float] = []
 _cli_lock = threading.Lock()
-_api_client = None
 
 
 def under_cap() -> bool:
-    """Cap live Claude runs per hour, so a shared demo link cannot burn your subscription."""
+    """Cap live Claude runs per hour, so a shared link cannot burn your subscription."""
     now = time.time()
     _calls[:] = [t for t in _calls if now - t < 3600]
     if len(_calls) >= CAP_PER_HOUR:
@@ -114,29 +112,15 @@ def _clean_env() -> dict:
             and k not in ("CLAUDECODE", "CLAUDE_PID")}
 
 
-def _extract(d: dict) -> dict:
-    so = d.get("structured_output")
-    if isinstance(so, dict) and so.get("sketch"):
-        return so
-    text = d.get("result", "")
-    try:
-        obj = json.loads(text)
-        if obj.get("sketch"):
-            return obj
-    except Exception:
-        pass
-    m = re.search(r"```(?:cpp|c\+\+|arduino|ino|c)?\n(.*?)```", text, re.S)
-    if m:
-        return {"sketch": m.group(1).strip() + "\n", "notes": text[: m.start()].strip()[:400]}
-    raise RuntimeError("the CLI reply had no sketch")
-
-
-def claude_cli(system: str, prompt: str) -> dict:
+def claude_cli(system: str, prompt: str, schema: dict | None) -> dict:
+    """One Claude Code CLI run with no tools. With a schema the reply is JSON that matches it."""
     cmd = [CLAUDE_BIN, "-p", prompt, "--model", MODEL, "--output-format", "json",
-           "--system-prompt", system, "--json-schema", json.dumps(prompts.SKETCH_SCHEMA),
-           "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
+           "--system-prompt", system, "--tools", "", "--strict-mcp-config",
+           "--disable-slash-commands", "--no-session-persistence"]
+    if schema:
+        cmd += ["--json-schema", json.dumps(schema)]
     started = time.time()
-    with tempfile.TemporaryDirectory() as cwd:  # empty folder: no project CLAUDE.md, no files
+    with _cli_lock, tempfile.TemporaryDirectory() as cwd:  # empty folder: no CLAUDE.md, no files
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=CLI_TIMEOUT,
                               cwd=cwd, env=_clean_env())
     try:
@@ -145,69 +129,17 @@ def claude_cli(system: str, prompt: str) -> dict:
         raise RuntimeError((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:300])
     if d.get("is_error"):
         raise RuntimeError(str(d.get("result", "CLI error"))[:300])
-    out = _extract(d)
+    seconds = round(time.time() - started, 1)
     used = ", ".join((d.get("modelUsage") or {}).keys()) or MODEL
-    out["model"] = f"{used} via Claude Code ({time.time() - started:.0f} s)"
-    return out
-
-
-def claude_api(system: str, prompt: str) -> dict:
-    global _api_client
-    import anthropic  # optional dependency, only for FIRMLOOP_CLAUDE=api
-    if _api_client is None:
-        _api_client = anthropic.Anthropic()
-    started = time.time()
-    response = _api_client.beta.messages.create(
-        model=MODEL,
-        max_tokens=16000,
-        system=system,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",  # a declined request is retried on a fallback model in the same call
-        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": prompts.SKETCH_SCHEMA}},
-        messages=[{"role": "user", "content": prompt}],
-    )
-    if response.stop_reason == "refusal":
-        raise RuntimeError("Claude declined this request")
-    text = "".join(b.text for b in response.content if b.type == "text")
-    out = json.loads(text)
-    out["model"] = f"{response.model} via the Anthropic API ({time.time() - started:.0f} s)"
-    return out
-
-
-_replay_step = 0
-
-
-def replay(route: str, reason: str) -> dict:
-    global _replay_step
-    if not REPLAY.exists():
-        raise RuntimeError(f"Claude failed ({reason}) and there is no recorded run")
-    data = json.loads(REPLAY.read_text())
-    if route == "/generate":
-        _replay_step = 0
-        out = dict(data["generate"])
+    out = {"model": f"{used} via Claude Code", "seconds": seconds}
+    if schema:
+        data = d.get("structured_output")
+        if not isinstance(data, dict):
+            data = json.loads(d.get("result", ""))
+        out["data"] = data
     else:
-        out = dict(data["fixes"][min(_replay_step, len(data["fixes"]) - 1)])
-        _replay_step += 1
-    out["model"] = f"REPLAY of a recorded {data.get('model', 'Claude')} run ({reason})"
+        out["text"] = d.get("result", "")
     return out
-
-
-def ask_claude(route: str, body: dict) -> dict:
-    system = prompts.system_prompt(body.get("board"))
-    prompt = prompts.generate_prompt(body) if route == "/generate" else prompts.fix_prompt(body)
-    if BACKEND == "replay":
-        return replay(route, "replay mode")
-    try:
-        if not under_cap():
-            raise RuntimeError(f"limit of {CAP_PER_HOUR} live Claude runs an hour reached")
-        if BACKEND == "api":
-            return claude_api(system, prompt)
-        with _cli_lock:  # one CLI run at a time
-            return claude_cli(system, prompt)
-    except Exception as e:
-        reason = f"{type(e).__name__}: {e}"
-        print(f"{route}: Claude failed, using the recorded run. {reason}", flush=True)
-        return replay(route, f"live call failed: {reason}")
 
 
 # --- HTTP ---------------------------------------------------------------------------------------
@@ -215,23 +147,28 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=str(HERE / "web"), **kw)
 
+    def end_headers(self):
+        self.send_header("cache-control", "no-store")
+        super().end_headers()
+
     def do_GET(self):
-        if self.path.split("?")[0] == "/boards":
-            boards = [{"key": k, "name": v["name"], "fqbn": v["fqbn"]} for k, v in BOARDS.items()]
-            return self._send(200, {"boards": boards, "default": DEFAULT_BOARD, "claude": BACKEND})
+        if self.path.split("?")[0] == "/api/config":
+            return self._send(200, {"compile": True, "claude": "cli", "model": MODEL})
         return super().do_GET()
 
     def do_POST(self):
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
             route = urllib.parse.urlparse(self.path).path
-            if route == "/compile":
-                code, out = call_compiler("/compile", {"sketch": body.get("sketch", ""),
-                                                       "fqbn": board(body.get("board"))["fqbn"]})
-            elif route in ("/generate", "/fix"):
-                out = ask_claude(route, body)
-                code = 200
-                print(f"{route}: {out['model']}", flush=True)
+            if route == "/api/compile":
+                code, out = call_compiler("/compile", {"sketch": str(body.get("sketch", "")), "fqbn": FQBN})
+            elif route == "/api/claude":
+                if not under_cap():
+                    code, out = 429, {"error": f"limit of {CAP_PER_HOUR} Claude runs an hour reached"}
+                else:
+                    out = claude_cli(str(body["system"]), str(body["prompt"]), body.get("schema"))
+                    code = 200
+                    print(f"/api/claude: {out['model']} {out['seconds']} s", flush=True)
             else:
                 code, out = 404, {"error": "unknown route"}
         except Exception as e:
@@ -251,31 +188,28 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def warm_up() -> None:
-    """A fresh Lambda container can spend a minute or two pulling the image on its first compile.
+    """A fresh Lambda container can spend a minute pulling the image on its first compile.
     Compile the reference sketch once in the background so the first real compile is fast."""
     started = time.time()
-    code, out = call_compiler("/compile", {"sketch": (HERE / "compiler" / "warm" / "warm.ino").read_text()})
+    _, out = call_compiler("/compile", {"sketch": (HERE / "compiler" / "warm" / "warm.ino").read_text(), "fqbn": FQBN})
     state = "ready" if out.get("ok") else f"not ready: {out.get('error') or str(out.get('errors', ''))[:200]}"
     print(f"Compiler {state} ({time.time() - started:.0f} s)", flush=True)
 
 
 def check_claude() -> None:
-    if BACKEND == "cli":
-        try:
-            r = subprocess.run([CLAUDE_BIN, "auth", "status"], capture_output=True, text=True,
-                               timeout=30, env=_clean_env())
-            st = json.loads(r.stdout)
-            print(f"Claude Code CLI: logged in={st.get('loggedIn')}", flush=True)
-        except Exception as e:
-            print(f"Claude Code CLI not found or not logged in ({e}). Run `claude` and /login.", flush=True)
-    elif BACKEND == "api" and not os.environ.get("ANTHROPIC_API_KEY"):
-        print("FIRMLOOP_CLAUDE=api but ANTHROPIC_API_KEY is not set.", flush=True)
+    try:
+        r = subprocess.run([CLAUDE_BIN, "auth", "status"], capture_output=True, text=True,
+                           timeout=30, env=_clean_env())
+        print(f"Claude Code CLI: logged in={json.loads(r.stdout).get('loggedIn')}", flush=True)
+    except Exception as e:
+        print(f"Claude Code CLI not found or not logged in ({e}). Run `claude` and /login.", flush=True)
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8787))
     where = "local Docker" if COMPILER_URL.endswith(RIE_PATH) else urllib.parse.urlparse(COMPILER_URL).hostname
-    print(f"firmloop on http://127.0.0.1:{port}  (Claude: {BACKEND}, {MODEL}; compiler: {where})", flush=True)
+    print(f"firmloop on http://127.0.0.1:{port}  (Claude: {MODEL} via Claude Code; compiler: {where})", flush=True)
     check_claude()
     threading.Thread(target=warm_up, daemon=True).start()
+    ThreadingHTTPServer.request_queue_size = 64  # the page loads ~10 modules at once; the default 5 resets some
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

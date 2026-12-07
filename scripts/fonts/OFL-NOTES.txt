@@ -1,0 +1,4 @@
+Font in this folder, under the SIL Open Font License 1.1 (https://openfontlicense.org):
+- Archivo.ttf: Archivo variable (Copyright 2019 The Archivo Project Authors,
+  https://github.com/Omnibus-Type/Archivo), from github.com/google/fonts.
+The SVGs in docs/ embed small subsets of it, made by scripts/brand.py.

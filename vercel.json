@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "",
+  "buildCommand": "",
+  "outputDirectory": "web",
+  "functions": { "api/compile.js": { "maxDuration": 300 } },
+  "headers": [
+    { "source": "/demo/(.*)", "headers": [{ "key": "cache-control", "value": "public, max-age=3600" }] }
+  ]
+}
